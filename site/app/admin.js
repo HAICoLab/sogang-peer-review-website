@@ -68,7 +68,7 @@ function overview(el) {
 
     <details class="card" id="materials">
       <summary>2. 평가 자료 <span class="small">· ${withMaterials} / ${admin.teams.length}팀 등록됨</span></summary>
-      <p class="small">열: <code>team_no</code>, <code>youtube_url</code>, <code>report_url</code>, <code>slides_url</code>. 파일에 있는 팀의 세 링크를 파일 내용으로 바꿉니다.</p>
+      <p class="small">열: <code>team_no</code>, <code>youtube_url</code>, <code>report_url</code>, <code>slides_url</code>. 파일에 있는 팀의 세 링크를 파일 내용으로 바꿉니다. 영상은 YouTube와 Google Drive 링크를 받고, 여러 개로 나뉜 영상은 <code>youtube_url</code> 칸에 공백으로 구분해 넣습니다.</p>
       <div class="row"><div><input id="materials-file" type="file" accept=".csv,text/csv" aria-label="평가 자료 CSV"></div></div>
       <p class="state" id="materials-state" role="status"></p>
     </details>

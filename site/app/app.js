@@ -116,16 +116,32 @@ function dashboardView(el) {
 }
 
 const youtubeId = (url) => url?.match(/(?:youtu\.be\/|[?&]v=|\/embed\/|\/shorts\/|\/live\/)([\w-]{11})/)?.[1] ?? null;
+const driveId = (url) => url?.match(/drive\.google\.com\/(?:file\/d\/|open\?id=)([\w-]{20,})/)?.[1] ?? null;
 const safeUrl = (url) => (url && /^https?:\/\//i.test(url) ? url : null);
+
+// The video column may hold several links separated by spaces, for a video split into parts.
+const videoUrls = (value) => (value ?? '').split(/\s+/).filter((u) => safeUrl(u));
+
+function embedSrc(url) {
+  const yt = youtubeId(url);
+  if (yt) return `https://www.youtube-nocookie.com/embed/${yt}`;
+  const drive = driveId(url);
+  return drive ? `https://drive.google.com/file/d/${drive}/preview` : null;
+}
+
+const partHeading = (label, count) => (count > 1 ? `<p class="small"><strong>${esc(label)}</strong></p>` : '');
 
 export function materialsHtml(team) {
   const { t } = state;
-  const id = youtubeId(team.youtube_url);
-  const links = [[team.youtube_url, t.video], [team.report_url, t.report], [team.slides_url, t.slides]]
+  const videos = videoUrls(team.youtube_url);
+  const videoLabel = (i) => (videos.length > 1 ? `${t.video} ${i + 1}` : t.video);
+  const players = videos.map((u, i) => [embedSrc(u), videoLabel(i)]).filter(([src]) => src)
+    .map(([src, label]) => `${partHeading(label, videos.length)}<div class="video"><iframe src="${esc(src)}" title="${esc(label)}" allow="autoplay; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>`);
+  const links = [...videos.map((u, i) => [u, videoLabel(i)]), [team.report_url, t.report], [team.slides_url, t.slides]]
     .filter(([u]) => safeUrl(u))
     .map(([u, label]) => `<a class="btn ghost" href="${esc(u)}" target="_blank" rel="noreferrer">${esc(label)} ↗</a>`);
   return `<div class="card"><h2>${esc(t.materials)}</h2>
-    ${id ? `<div class="video"><iframe src="https://www.youtube-nocookie.com/embed/${id}" title="${esc(t.video)}" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>` : ''}
+    ${players.join('')}
     ${links.length ? `<div class="links">${links.join('')}</div>` : `<p class="small">${esc(t.notReady)}</p>`}</div>`;
 }
 
