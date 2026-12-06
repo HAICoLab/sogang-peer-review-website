@@ -29,6 +29,7 @@ async function devApi(config) {
 }
 
 export async function createApi(config) {
+  if (new URLSearchParams(location.search).has('demo')) return (await import('./demo.js')).demoApi(config);
   if (['localhost', '127.0.0.1'].includes(location.hostname)) {
     const dev = await fetch('/__dev/ping').then((r) => r.ok, () => false);
     if (dev) return devApi(config);

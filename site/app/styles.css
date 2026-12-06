@@ -110,3 +110,7 @@ details.card[open] > summary { margin-bottom: 12px; }
 .grade { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 14px; }
 .fit { flex: none !important; min-width: 0 !important; }
 .pre { white-space: pre-wrap; font-size: 13px; background: var(--bg); border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
+
+#demo-bar { margin-top: 16px; }
+#demo-bar .notice { margin-bottom: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; }
+.demo-actions { margin-left: auto; display: flex; gap: 14px; }

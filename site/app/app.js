@@ -53,11 +53,26 @@ function header() {
     rerender = true;
     route();
   };
+  demoBar();
   const out = el.querySelector('[data-logout]');
   if (out) out.onclick = async () => {
     if (leave) { const kept = leave(false); if (kept === false) return; await kept; leave = null; } // finish saving before the session ends
     await state.api.signOut(); location.hash = '#/'; await refresh();
   };
+}
+
+// Practice mode: a bar that says so, switches between the two stages and starts over.
+function demoBar() {
+  const { t, api } = state;
+  if (!api.demo) return;
+  let bar = document.getElementById('demo-bar');
+  if (!bar) { bar = document.createElement('div'); bar.id = 'demo-bar'; bar.className = 'wrap'; main().before(bar); }
+  const released = api.demoStage();
+  bar.innerHTML = `<p class="notice warn demo-bar"><strong>${esc(t.demoTitle)}</strong> ${esc(t.demoNote)}
+    <span class="demo-actions"><button class="link" data-stage>${esc(released ? t.demoToReview : t.demoToRebuttal)}</button>
+    <button class="link" data-reset>${esc(t.demoReset)}</button></span></p>`;
+  bar.querySelector('[data-stage]').onclick = async () => { api.demoSetStage(!released); location.hash = released ? '#/' : '#/team'; await refresh(); };
+  bar.querySelector('[data-reset]').onclick = async () => { leave = null; api.demoReset(); location.hash = '#/'; await refresh(); };
 }
 
 function route() {
