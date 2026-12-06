@@ -1,6 +1,9 @@
 // Review assignment: every reviewer gets `perReviewer` teams other than their own,
 // team loads stay within 1 of each other, teammates are spread over different teams,
 // and mutual pairs (A reviews B while B reviews A) are avoided where possible.
+// Reviewers without a team (they did not submit a project) are extra: the teams are first
+// covered by team members alone, then the extra reviews go to the teams with the fewest,
+// so a team does not end up short when an extra reviewer never writes.
 
 function rng(seed) {
   let a = seed >>> 0;
@@ -22,9 +25,9 @@ function shuffle(arr, rand) {
   return a;
 }
 
-function attempt(reviewers, teamIds, perReviewer, seed) {
+function attempt(reviewers, teamIds, perReviewer, seed, startLoad = null) {
   const rand = rng(seed);
-  const load = new Map(teamIds.map((t) => [t, 0]));
+  const load = new Map(teamIds.map((t) => [t, startLoad?.get(t) ?? 0]));
   const picks = new Map(reviewers.map((r) => [r.studentNo, []]));
   const teamReviews = new Map(); // reviewer's own team -> Map(reviewed team -> count)
   const key = (r) => r.teamId ?? `solo:${r.studentNo}`;
@@ -62,21 +65,34 @@ export function stats(result, reviewers) {
   return { total: loads.reduce((a, b) => a + b, 0), min: Math.min(...loads), max: Math.max(...loads), hist, teammateOverlap, mutual };
 }
 
-export function assign(reviewers, teamIds, perReviewer = 5, seed = 2112, tries = 300) {
-  let best = null, bestScore = Infinity;
+function best(reviewers, teamIds, perReviewer, seed, tries, startLoad = null) {
+  let top = null, topScore = Infinity;
   for (let i = 0; i < tries; i++) {
-    const res = attempt(reviewers, teamIds, perReviewer, seed + i);
+    const res = attempt(reviewers, teamIds, perReviewer, seed + i, startLoad);
     const s = stats(res, reviewers);
     const score = (s.max - s.min) * 1000 + s.teammateOverlap * 50 + s.mutual;
-    if (score < bestScore) { bestScore = score; best = res; }
+    if (score < topScore) { topScore = score; top = res; }
   }
+  return top;
+}
+
+export function assign(reviewers, teamIds, perReviewer = 5, seed = 2112, tries = 300) {
+  const members = reviewers.filter((r) => r.teamId != null), extras = reviewers.filter((r) => r.teamId == null);
+  const base = best(members, teamIds, perReviewer, seed, tries);
+  const extra = extras.length ? best(extras, teamIds, perReviewer, seed + tries, tries, base.load) : null;
+  const combined = {
+    picks: new Map([...base.picks, ...(extra?.picks ?? [])]),
+    load: extra?.load ?? base.load,
+    baseLoad: base.load,
+    teamReviews: new Map([...base.teamReviews, ...(extra?.teamReviews ?? [])]),
+  };
   // Reviewer numbers shown to a team are shuffled so they carry no information.
   const rand = rng(seed ^ 0x9e3779b9);
   const byTeam = new Map(teamIds.map((t) => [t, []]));
-  for (const [studentNo, teams] of best.picks) for (const t of teams) byTeam.get(t).push(studentNo);
+  for (const [studentNo, teams] of combined.picks) for (const t of teams) byTeam.get(t).push(studentNo);
   const rows = [];
   for (const [teamId, list] of byTeam) {
     shuffle(list, rand).forEach((studentNo, i) => rows.push({ studentNo, teamId, reviewerNo: i + 1 }));
   }
-  return { rows, result: best };
+  return { rows, result: combined };
 }
