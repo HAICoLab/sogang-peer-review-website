@@ -143,3 +143,11 @@ test('running the install SQL again keeps the data', async () => {
   const { render } = await import('../sql/build.mjs');
   await db.exec(render(course));
 });
+
+test('every DELETE and UPDATE has a WHERE clause (Supabase rejects them otherwise)', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const sql = await readFile(new URL('../sql/template.sql', import.meta.url), 'utf8');
+  const statements = sql.split(';').map((s) => s.slice(s.search(/\b(delete from|update)\s+\{\{schema\}\}/i))).filter((s) => /^(delete from|update)\s/i.test(s));
+  assert.ok(statements.length >= 6, 'found the statements');
+  for (const s of statements) assert.match(s, /\bwhere\b/i, s.split('\n')[0]);
+});

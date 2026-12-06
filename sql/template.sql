@@ -231,9 +231,10 @@ begin
     if exists (select 1 from {{schema}}.pr_reviews) and not coalesce((payload->>'reset')::boolean, false) then
       raise exception 'pr:has_reviews';
     end if;
-    delete from {{schema}}.pr_rebuttals;
-    delete from {{schema}}.pr_assignments;
-    delete from {{schema}}.pr_team_members;
+    -- Supabase blocks DELETE and UPDATE without WHERE on API requests (pg-safeupdate).
+    delete from {{schema}}.pr_rebuttals where true;
+    delete from {{schema}}.pr_assignments where true;
+    delete from {{schema}}.pr_team_members where true;
     delete from {{schema}}.pr_teams where team_no not in (select (t->>'team_no')::integer from jsonb_array_elements(payload->'teams') t);
     insert into {{schema}}.pr_teams (team_no, title)
       select (t->>'team_no')::integer, t->>'title' from jsonb_array_elements(payload->'teams') t
@@ -265,7 +266,8 @@ begin
       open = coalesce((payload->>'open')::boolean, false),
       review_deadline = (payload->>'review_deadline')::timestamptz,
       rebuttal_deadline = (payload->>'rebuttal_deadline')::timestamptz,
-      released = coalesce((payload->>'released')::boolean, false);
+      released = coalesce((payload->>'released')::boolean, false)
+      where id;
     return jsonb_build_object('ok', true);
 
   elsif action = 'grade' then
