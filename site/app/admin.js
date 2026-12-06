@@ -40,6 +40,17 @@ function studentRows() {
   });
 }
 
+// Saving redraws the page, which would wipe a status line set beforehand, so the
+// confirmation is kept here and shown after the redraw.
+let flash = null;
+const savedAt = () => new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+function showFlash(el) {
+  if (!flash) return;
+  const note = el.querySelector(flash.selector);
+  if (note) { note.className = 'state ok'; note.textContent = `✓ ${flash.text} (${savedAt()})`; }
+  flash = null;
+}
+
 export function renderAdmin(el, path) {
   if (path[0] === 'team' && path[1]) return teamDetail(el, Number(path[1]));
   overview(el);
@@ -64,6 +75,7 @@ function overview(el) {
       <div class="row"><div><label class="small" for="roster-file">명단 CSV</label><input id="roster-file" type="file" accept=".csv,text/csv"></div>
         <div class="fit"><label class="small" for="per">1인당 리뷰 수</label><input id="per" type="number" min="1" max="20" value="5" style="width:110px"></div></div>
       <div id="setup-preview"></div>
+      <p class="state" id="setup-state" role="status"></p>
     </details>
 
     <details class="card" id="materials">
@@ -148,6 +160,7 @@ function overview(el) {
       try {
         await api.action('setup', { teams: plan.teams, assignments: plan.assignments, reset: written });
         localStorage.setItem(namesKey(), JSON.stringify(plan.nameMap));
+        flash = { selector: '#setup-state', text: `배정을 저장했습니다: ${plan.teams.length}팀, 리뷰 ${plan.assignments.length}건` };
         await refresh();
       } catch (e) { preview.querySelector('.state').className = 'state err'; preview.querySelector('.state').textContent = errorText(t, e, settings); }
     };
@@ -163,6 +176,7 @@ function overview(el) {
       .filter((r) => admin.teams.some((x) => x.team_no === r.team_no));
     try {
       await api.action('materials', { rows });
+      flash = { selector: '#materials-state', text: `${rows.length}팀의 평가 자료를 저장했습니다` };
       await refresh();
     } catch (err) { note.className = 'state err'; note.textContent = `${errorText(t, err, settings)} 링크는 http:// 또는 https://로 시작해야 합니다.`; }
   };
@@ -175,11 +189,14 @@ function overview(el) {
       await api.action('settings', {
         open: form.has('open'), review_deadline: fromKstInput(form.get('review_deadline')), rebuttal_deadline: fromKstInput(form.get('rebuttal_deadline')), released: form.has('released'),
       });
+      const onOff = (v) => (v ? '켜짐' : '꺼짐');
+      flash = { selector: '#settings .state', text: `저장했습니다. 리뷰 시작 ${onOff(form.has('open'))} · 반박 시작 ${onOff(form.has('released'))}` };
       await refresh();
     } catch (err) { note.className = 'state err'; note.textContent = errorText(t, err, settings); }
   };
 
   el.querySelectorAll('[data-export]').forEach((b) => { b.onclick = () => exportCsv(b.dataset.export); });
+  showFlash(el);
 }
 
 function exportCsv(type) {
@@ -241,8 +258,10 @@ function teamDetail(el, teamNo) {
       try {
         await api.action('grade', { assignment_id: f.dataset.id, ...patch });
         Object.assign(admin.reviews.find((r) => r.id === f.dataset.id), patch);
+        flash = { selector: `form.grade[data-id="${f.dataset.id}"] .state`, text: '저장했습니다' };
         redraw();
       } catch (err) { note.className = 'state err'; note.textContent = errorText(t, err, data.settings); }
     };
   });
+  showFlash(el);
 }
