@@ -85,6 +85,15 @@ if (dry) {
     console.log('Mail test: one sample sent to the sending account only.');
     process.exit(0);
   }
+  if (dry === 'self') {
+    // Mail test: one sample goes to the sending account itself and to nobody else.
+    const self = nodemailer.createTransport({ host: 'smtp.gmail.com', port: 465, secure: true, auth: { user: process.env.GMAIL_USER, pass: process.env.GMAIL_APP_PASSWORD } });
+    await self.verify();
+    const sample = rows[0] ?? { reviewer: '', email: process.env.GMAIL_USER, assigned: 5, submitted: 0, drafts: 0 };
+    await self.sendMail({ from: `Yoonseok Heo <${process.env.GMAIL_USER}>`, to: process.env.GMAIL_USER, subject: `[TEST] ${subject}`, text: body(sample) });
+    console.log('Mail test: one sample sent to the sending account only.');
+    process.exit(0);
+  }
   console.log('Dry run: nothing sent.');
   process.exit(0);
 }
