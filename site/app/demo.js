@@ -33,7 +33,7 @@ const endOfDay = (days) => {
 
 function fresh() {
   return {
-    signedIn: true, released: false, rebuttals: [],
+    signedIn: false, released: false, rebuttals: [], // starts at the sign-in page, like the real site
     reviews: Object.fromEntries(teams.map(([no]) => [`demo-${no}`, { status: 'none', scores: [], strengths: [], weaknesses: [] }])),
   };
 }
