@@ -6,7 +6,9 @@ import { renderAdmin } from './admin.js';
 export const state = { config: null, api: null, lang: 'ko', t: null, email: null, data: null };
 export const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const main = () => document.getElementById('main');
-let leave = null; // called before the current view is replaced
+let leave = null; // called before the current view is replaced; returns false to stay on it
+let shown = location.hash; // the page on screen, to return to when leaving is cancelled
+let rerender = false; // set when the same page is drawn again (language switch)
 
 export async function boot(config) {
   state.config = config;
@@ -48,14 +50,24 @@ function header() {
     setLang(state.lang);
     state.t = dict(state.lang);
     document.documentElement.lang = state.lang;
+    rerender = true;
     route();
   };
   const out = el.querySelector('[data-logout]');
-  if (out) out.onclick = async () => { await state.api.signOut(); location.hash = '#/'; await refresh(); };
+  if (out) out.onclick = async () => {
+    if (leave) { const kept = leave(false); if (kept === false) return; await kept; leave = null; } // finish saving before the session ends
+    await state.api.signOut(); location.hash = '#/'; await refresh();
+  };
 }
 
 function route() {
-  if (leave) { leave(); leave = null; }
+  const staying = rerender;
+  rerender = false;
+  if (leave) {
+    if (leave(staying) === false) { history.replaceState(null, '', shown || '#/'); return; }
+    leave = null;
+  }
+  shown = location.hash;
   header();
   const { t, data } = state;
   const el = main();
@@ -82,7 +94,7 @@ async function loginView(el) {
   // The local test server signs in by picking an account; the real site asks for a password.
   const users = api.dev ? await api.devUsers() : null;
   el.innerHTML = `<form class="card narrow" id="login">
-    <h1>${esc(t.signInTitle)}</h1><p class="sub">${esc(t.signInBody)}</p>
+    <h1>${esc(t.signInTitle)}</h1><p class="sub">${esc(users ? '시험용 화면입니다. 계정을 골라 비밀번호 없이 들어갑니다. 실제 사이트에는 이 목록이 없습니다.' : t.signInBody)}</p>
     <div class="field"><label for="email">${esc(t.email)}</label>${users
       ? `<select id="email" name="email">${users.map((u) => `<option value="${esc(u.email)}">${esc(u.label)}</option>`).join('')}</select>`
       : '<input id="email" name="email" type="email" autocomplete="username" required>'}</div>
@@ -93,7 +105,7 @@ async function loginView(el) {
     e.preventDefault();
     const form = new FormData(e.target);
     try { await api.signIn(form.get('email'), form.get('password')); await refresh(); }
-    catch { el.querySelector('.state').textContent = t.errSignIn; }
+    catch (err) { el.querySelector('.state').textContent = String(err.message).includes('pr:signin') ? t.errSignIn : t.errSignInLater; }
   };
 }
 
@@ -152,11 +164,13 @@ function reviewView(el, id) {
   const s = data.settings;
   const closed = s.review_closed;
   const pad = (items) => [...items, ...Array(Math.max(0, s.min_items - items.length)).fill('')];
-  const form = {
+  const kept = a.kept; // what was on screen when this page was last redrawn in place
+  delete a.kept;
+  const form = kept?.form ?? {
     scores: Array.from({ length: s.criteria }, (_, i) => a.scores[i] ?? null),
     strengths: pad(a.strengths), weaknesses: pad(a.weaknesses),
   };
-  let status = a.status, dirty = false, timer = null, note = { kind: '', msg: '' };
+  let status = a.status, dirty = false, rev = 0, timer = null, queue = Promise.resolve(), note = { kind: '', msg: '' };
 
   const section = (key, label, hint) => `<div class="field" role="group" aria-labelledby="${key}-label">
     <label id="${key}-label" for="${key}-0">${esc(label)}<span class="rule">${esc(t.itemsRule(s.min_items, s.item_max))}</span></label>
@@ -203,33 +217,48 @@ function reviewView(el, id) {
   const say = (kind, msg) => { note = { kind, msg }; const n = el.querySelector('.actions .state'); if (n) { n.className = `state ${kind}`; n.textContent = msg; } };
   const changed = () => {
     dirty = true;
+    rev++;
     clearTimeout(timer);
     // Drafts save themselves shortly after typing stops. Submitted reviews change only on resubmit.
     if (status === 'submitted') say('', t.unsaved);
     else timer = setTimeout(() => save(false), 1200);
   };
-  const save = async (submit) => {
+  // Saves run one at a time, so an autosave still on its way cannot land after a submit.
+  const save = (submit) => (queue = queue.then(() => send(submit)));
+  const send = async (submit) => {
     clearTimeout(timer);
+    if (!submit && status === 'submitted') return;
+    const sent = rev, body = { scores: [...form.scores], strengths: [...form.strengths], weaknesses: [...form.weaknesses] };
     if (!submit) say('', t.saving);
     const btn = el.querySelector('button[type=submit]');
     if (submit && btn) btn.disabled = true;
     try {
-      const res = await api.action('save_review', { assignment_id: a.id, submit, ...form });
-      dirty = false;
+      const res = await api.action('save_review', { assignment_id: a.id, submit, ...body });
+      if (rev === sent) dirty = false; // typing during the request stays unsaved
       status = res.status;
-      Object.assign(a, { status, scores: [...form.scores], strengths: form.strengths.filter((x) => x.trim()), weaknesses: form.weaknesses.filter((x) => x.trim()) });
-      if (submit) { note = { kind: 'ok', msg: t.submitted }; if (location.hash === `#/review/${a.id}`) draw(); }
-      else say('', t.saved);
+      Object.assign(a, { status, scores: body.scores, strengths: body.strengths.filter((x) => x.trim()), weaknesses: body.weaknesses.filter((x) => x.trim()) });
+      if (submit) { note = dirty ? { kind: '', msg: t.unsaved } : { kind: 'ok', msg: t.submitted }; if (location.hash === `#/review/${a.id}`) draw(); }
+      else if (!dirty) say('', t.saved);
       // A draft saved while leaving the page: show its new status on the list.
       if (['', '#/'].includes(location.hash)) route();
-    } catch (e) { say('err', errorText(t, e, s)); if (btn) btn.disabled = false; }
+    } catch (e) {
+      say('err', errorText(t, e, s));
+      if (btn) btn.disabled = false;
+      // A lost connection is retried; a refusal by the rules (deadline, length) is not.
+      if (!submit && dirty && !String(e.message).includes('pr:')) timer = setTimeout(() => save(false), 5000);
+    }
   };
   const warn = (e) => { if (dirty) e.preventDefault(); };
   window.addEventListener('beforeunload', warn);
-  leave = () => {
+  leave = (staying) => {
+    clearTimeout(timer);
+    if (staying) { a.kept = { form, dirty }; window.removeEventListener('beforeunload', warn); return; }
+    if (dirty && status === 'submitted' && !closed && !confirm(t.leaveUnsubmitted)) return false;
     window.removeEventListener('beforeunload', warn);
-    if (dirty && status !== 'submitted' && !closed) save(false); // keep the draft when moving to another page
+    if (dirty && status !== 'submitted' && !closed) return save(false); // keep the draft when moving to another page
   };
+  draw();
+  if (kept?.dirty) changed();
   draw();
 }
 

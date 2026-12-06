@@ -1,5 +1,5 @@
 // Local test server: serves site/ and stands in for Supabase with an in-memory database.
-// Usage: node dev/server.mjs [--port 8787] [--roster path/to/roster.csv]
+// Usage: node dev/server.mjs [--port 8787] [--roster path/to/roster.csv] [--ready [--materials path/to/materials.csv]]
 // With --roster, accounts are created for the student numbers in that file (emails are made up).
 // Nothing here touches the real Supabase project.
 import { createServer } from 'node:http';
@@ -28,6 +28,32 @@ if (rosterPath) {
   console.log('Sample roster for the admin setup step: private/sample-roster.csv');
 }
 const { rpc, uidOf } = await createDb(course, students);
+
+// --ready: start with teams assigned and the review open, so student pages can be tried at once.
+if (process.argv.includes('--ready')) {
+  const { assign } = await import('../site/app/assign.js');
+  const rows = parseCsv(rosterPath ? readFileSync(rosterPath, 'utf8') : sampleClass().csv);
+  const teams = new Map(), reviewers = [];
+  for (const r of rows) {
+    const sn = pick(r, '학번', 'student_number'), no = Number(pick(r, '팀 번호', 'team_no')) || null;
+    if (no) {
+      if (!teams.has(no)) teams.set(no, { team_no: no, title: pick(r, '프로젝트 Title', 'title'), members: [] });
+      teams.get(no).members.push(sn);
+    }
+    reviewers.push({ studentNo: sn, teamId: no });
+  }
+  const assignments = assign(reviewers, [...teams.keys()], 5).rows.map((x) => ({ reviewer: x.studentNo, team_no: x.teamId, reviewer_no: x.reviewerNo }));
+  const prof = await uidOf('professor@example.com');
+  const act = (action, payload) => rpc(prof, `${course.prefix}_pr_action`, { action, payload });
+  await act('setup', { teams: [...teams.values()], assignments });
+  await act('settings', { open: true, review_deadline: '2026-12-10T14:59:00Z', rebuttal_deadline: '2026-12-12T14:59:00Z', released: false });
+  const materialsPath = arg('--materials', null); // team_no,youtube_url,report_url,slides_url
+  if (materialsPath) {
+    const items = parseCsv(readFileSync(materialsPath, 'utf8')).map((r) => ({ team_no: Number(r.team_no), youtube_url: r.youtube_url || null, report_url: r.report_url || null, slides_url: r.slides_url || null }));
+    await act('materials', { rows: items });
+  }
+  console.log(`Ready: ${teams.size} teams, ${assignments.length} reviews assigned, review open.`);
+}
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.txt': 'text/plain; charset=utf-8' };
 const root = new URL('../site/', import.meta.url).pathname;
 
@@ -56,7 +82,8 @@ createServer(async (req, res) => {
     if (path.endsWith('/')) path += 'index.html';
     const file = join(root, path);
     if (!file.startsWith(root)) throw new Error('outside root');
+    const content = readFileSync(file); // read first, so a missing file is answered with a clean 404
     res.writeHead(200, { 'Content-Type': types[extname(file)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' });
-    res.end(readFileSync(file));
-  } catch { res.writeHead(404); res.end('Not found'); }
+    res.end(content);
+  } catch { if (!res.headersSent) res.writeHead(404); res.end('Not found'); }
 }).listen(port, () => console.log(`http://localhost:${port}/eng2112/`));

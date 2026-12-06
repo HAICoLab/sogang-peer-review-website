@@ -39,7 +39,8 @@ export async function createApi(config) {
     user: async () => (await sb.auth.getSession()).data.session?.user?.email ?? null,
     signIn: async (email, password) => {
       const { error } = await sb.auth.signInWithPassword({ email: email.trim(), password });
-      if (error) throw new Error('pr:signin');
+      // Only a refused email or password is reported as such; a busy or unreachable server is not.
+      if (error) throw new Error(error.code === 'invalid_credentials' || error.status === 400 ? 'pr:signin' : `signin failed: ${error.message}`);
     },
     signOut: () => sb.auth.signOut(),
     read: () => rpc(config.readRpc),
