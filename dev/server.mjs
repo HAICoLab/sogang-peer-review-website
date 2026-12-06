@@ -86,4 +86,4 @@ createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': types[extname(file)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' });
     res.end(content);
   } catch { if (!res.headersSent) res.writeHead(404); res.end('Not found'); }
-}).listen(port, () => console.log(`http://localhost:${port}/eng2112/`));
+}).listen(port, () => console.log(`http://localhost:${port}/${course.prefix}/`));

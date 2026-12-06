@@ -224,6 +224,8 @@ __marimo__/
 
 # peer review: student data and secrets stay local
 /ENG2112/
+/STS2016/
+/ENG3510/
 /private/
 .env*
 node_modules/

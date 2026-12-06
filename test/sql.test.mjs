@@ -6,11 +6,11 @@ import { createDb, sampleClass } from '../dev/db.mjs';
 import { parseCsv } from '../site/app/csv.js';
 import { assign } from '../site/app/assign.js';
 
-const course = JSON.parse(readFileSync(new URL('../courses/eng2112.json', import.meta.url), 'utf8'));
+const course = JSON.parse(readFileSync(new URL(`../courses/${process.env.COURSE ?? 'eng2112'}.json`, import.meta.url), 'utf8'));
 const sample = sampleClass();
 const { rpc, uidOf } = await createDb(course, sample.students);
-const read = (uid) => rpc(uid, 'eng2112_pr_read');
-const act = (uid, action, payload = {}) => rpc(uid, 'eng2112_pr_action', { action, payload });
+const read = (uid) => rpc(uid, `${course.prefix}_pr_read`);
+const act = (uid, action, payload = {}) => rpc(uid, `${course.prefix}_pr_action`, { action, payload });
 const prof = await uidOf('professor@example.com');
 const uid = (sn) => uidOf(`s${sn}@example.com`);
 

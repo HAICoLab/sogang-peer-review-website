@@ -137,8 +137,9 @@ async function loginView(el, mode = 'signin') {
       : '<input id="email" name="email" type="email" autocomplete="username" required>'}</div>
     ${users ? '' : `<div class="field"><label for="password">${esc(t.password)}</label><input id="password" name="password" type="password" autocomplete="current-password" required></div>`}
     <div class="actions"><button class="btn" type="submit">${esc(t.signIn)}</button><span class="state err" role="status"></span></div>
-    <p class="small"><button type="button" class="link" data-forgot>${esc(t.forgot)}</button></p></form>`;
-  el.querySelector('[data-forgot]').onclick = () => loginView(el, 'forgot');
+    ${state.config.passwordReset === false ? '' : `<p class="small"><button type="button" class="link" data-forgot>${esc(t.forgot)}</button></p>`}</form>`;
+  const forgot = el.querySelector('[data-forgot]');
+  if (forgot) forgot.onclick = () => loginView(el, 'forgot');
   el.querySelector('#login').onsubmit = async (e) => {
     e.preventDefault();
     const form = new FormData(e.target);

@@ -1,0 +1,292 @@
+-- STS2016 PEER REVIEW ADD-ON.
+-- Run in the Supabase project that already hosts the STS2016 team-building classroom.
+-- It adds pr_* tables to team_private and two RPCs. Existing tables, data and functions are
+-- not changed. Safe to run again: tables are kept and only the functions are replaced.
+begin;
+do $$ begin
+  if to_regclass('team_private.roster') is null or to_regclass('team_private.profiles') is null then
+    raise exception 'This project does not host the STS2016 classroom. No changes were applied.';
+  end if;
+end $$;
+
+create table if not exists team_private.pr_settings (
+  id boolean primary key default true check (id),
+  open boolean not null default false,          -- students see their assignments and can write
+  review_deadline timestamptz,
+  rebuttal_deadline timestamptz,
+  released boolean not null default false,
+  criteria integer not null default 4,
+  min_items integer not null default 2,
+  max_items integer not null default 4,
+  item_min integer not null default 15,
+  item_max integer not null default 200
+);
+insert into team_private.pr_settings default values on conflict do nothing;
+
+create table if not exists team_private.pr_teams (
+  team_no integer primary key,
+  title text not null check (length(title) between 1 and 300),
+  youtube_url text,
+  report_url text,
+  slides_url text
+);
+create table if not exists team_private.pr_team_members (
+  student_number text primary key references team_private.roster(student_number),
+  team_no integer not null references team_private.pr_teams(team_no) on delete cascade
+);
+-- Reviewers are keyed by student number, so a student who has not registered yet can
+-- still be assigned and will see the reviews after enrolling.
+create table if not exists team_private.pr_assignments (
+  id uuid primary key default gen_random_uuid(),
+  reviewer text not null references team_private.roster(student_number),
+  team_no integer not null references team_private.pr_teams(team_no) on delete cascade,
+  reviewer_no integer not null,
+  unique (reviewer, team_no),
+  unique (team_no, reviewer_no)
+);
+create table if not exists team_private.pr_reviews (
+  assignment_id uuid primary key references team_private.pr_assignments(id) on delete cascade,
+  scores jsonb not null default '[]',
+  strengths jsonb not null default '[]',
+  weaknesses jsonb not null default '[]',
+  status text not null default 'draft' check (status in ('draft','submitted')),
+  submitted_at timestamptz,
+  updated_at timestamptz not null default now(),
+  invalid boolean not null default false,
+  invalid_reason text not null default '',
+  diligence integer check (diligence between 0 and 5),
+  admin_note text not null default ''
+);
+create table if not exists team_private.pr_rebuttals (
+  team_no integer not null references team_private.pr_teams(team_no) on delete cascade,
+  pos integer not null check (pos between 1 and 3),
+  reviewer_no integer,
+  body text not null default '' check (length(body) <= 5000),
+  updated_at timestamptz not null default now(),
+  primary key (team_no, pos)
+);
+
+alter table team_private.pr_settings enable row level security;
+alter table team_private.pr_teams enable row level security;
+alter table team_private.pr_team_members enable row level security;
+alter table team_private.pr_assignments enable row level security;
+alter table team_private.pr_reviews enable row level security;
+alter table team_private.pr_rebuttals enable row level security;
+revoke all on all tables in schema team_private from public, anon, authenticated;
+
+-- Checks a list of written points. With submit, blank points are dropped and the rest
+-- must meet the count and length rules.
+create or replace function team_private.pr_points(items jsonb, submit boolean) returns jsonb
+language plpgsql stable set search_path='' as $$
+declare s team_private.pr_settings; cleaned jsonb;
+begin
+  select * into s from team_private.pr_settings;
+  if items is null or jsonb_typeof(items) <> 'array' or jsonb_array_length(items) > s.max_items
+    or exists (select 1 from jsonb_array_elements(items) e where jsonb_typeof(e) <> 'string')
+    or exists (select 1 from jsonb_array_elements_text(items) t where length(t) > s.item_max) then
+    raise exception 'pr:length';
+  end if;
+  if not submit then return items; end if;
+  select coalesce(jsonb_agg(btrim(t) order by n), '[]'::jsonb) into cleaned
+    from jsonb_array_elements_text(items) with ordinality x(t, n) where btrim(t) <> '';
+  if jsonb_array_length(cleaned) < s.min_items
+    or exists (select 1 from jsonb_array_elements_text(cleaned) t where length(t) < s.item_min) then
+    raise exception 'pr:length';
+  end if;
+  return cleaned;
+end $$;
+
+create or replace function public.sts2016_pr_read() returns jsonb
+language plpgsql stable security definer set search_path='' as $$
+declare me team_private.profiles; s team_private.pr_settings; my_team integer; result jsonb;
+begin
+  if auth.uid() is null then raise exception 'pr:auth'; end if;
+  select * into me from team_private.profiles where id = auth.uid();
+  if me.id is null then return jsonb_build_object('course_code', 'STS2016', 'enrollment_required', true); end if;
+  select * into s from team_private.pr_settings;
+  select team_no into my_team from team_private.pr_team_members where student_number = me.student_number;
+
+  result := jsonb_build_object(
+    'course_code', 'STS2016',
+    'role', me.role,
+    'team_no', my_team,
+    'settings', jsonb_build_object(
+      'open', s.open, 'review_deadline', s.review_deadline, 'rebuttal_deadline', s.rebuttal_deadline, 'released', s.released,
+      'review_closed', s.review_deadline is not null and now() > s.review_deadline,
+      'rebuttal_closed', s.rebuttal_deadline is not null and now() > s.rebuttal_deadline,
+      'criteria', s.criteria, 'min_items', s.min_items, 'max_items', s.max_items,
+      'item_min', s.item_min, 'item_max', s.item_max),
+    'assignments', coalesce((select jsonb_agg(jsonb_build_object(
+        'id', a.id, 'team_no', t.team_no, 'title', t.title,
+        'youtube_url', t.youtube_url, 'report_url', t.report_url, 'slides_url', t.slides_url,
+        'status', coalesce(r.status, 'none'), 'scores', coalesce(r.scores, '[]'::jsonb),
+        'strengths', coalesce(r.strengths, '[]'::jsonb), 'weaknesses', coalesce(r.weaknesses, '[]'::jsonb)
+      ) order by t.team_no)
+      from team_private.pr_assignments a
+      join team_private.pr_teams t on t.team_no = a.team_no
+      left join team_private.pr_reviews r on r.assignment_id = a.id
+      where a.reviewer = me.student_number and s.open), '[]'::jsonb));
+
+  -- What a team sees about its reviewers is the reviewer number and nothing else:
+  -- no student number, account, assignment id or timestamp.
+  if my_team is not null and s.released then
+    result := result || jsonb_build_object('team', jsonb_build_object(
+      'team_no', my_team,
+      'title', (select title from team_private.pr_teams where team_no = my_team),
+      'reviews', coalesce((select jsonb_agg(jsonb_build_object(
+          'reviewer_no', a.reviewer_no, 'scores', r.scores, 'strengths', r.strengths, 'weaknesses', r.weaknesses
+        ) order by a.reviewer_no)
+        from team_private.pr_assignments a join team_private.pr_reviews r on r.assignment_id = a.id
+        where a.team_no = my_team and r.status = 'submitted' and not r.invalid), '[]'::jsonb),
+      'rebuttals', coalesce((select jsonb_agg(jsonb_build_object('pos', b.pos, 'reviewer_no', b.reviewer_no, 'body', b.body) order by b.pos)
+        from team_private.pr_rebuttals b where b.team_no = my_team), '[]'::jsonb)));
+  end if;
+
+  if me.role = 'admin' then
+    result := result || jsonb_build_object('admin', jsonb_build_object(
+      'teams', coalesce((select jsonb_agg(to_jsonb(t) || jsonb_build_object('members',
+          coalesce((select jsonb_agg(m.student_number order by m.student_number) from team_private.pr_team_members m where m.team_no = t.team_no), '[]'::jsonb)
+        ) order by t.team_no) from team_private.pr_teams t), '[]'::jsonb),
+      'roster', coalesce((select jsonb_agg(jsonb_build_object(
+          'student_number', r.student_number, 'registered', r.claimed_by is not null,
+          'email', (select u.email from auth.users u where u.id = r.claimed_by),
+          'team_no', m.team_no) order by r.student_number)
+        from team_private.roster r left join team_private.pr_team_members m on m.student_number = r.student_number
+        where r.role = 'student'), '[]'::jsonb),
+      'reviews', coalesce((select jsonb_agg(jsonb_build_object(
+          'id', a.id, 'team_no', a.team_no, 'reviewer_no', a.reviewer_no, 'reviewer', a.reviewer,
+          'status', coalesce(r.status, 'none'), 'scores', coalesce(r.scores, '[]'::jsonb),
+          'strengths', coalesce(r.strengths, '[]'::jsonb), 'weaknesses', coalesce(r.weaknesses, '[]'::jsonb),
+          'submitted_at', r.submitted_at, 'invalid', coalesce(r.invalid, false),
+          'invalid_reason', coalesce(r.invalid_reason, ''), 'diligence', r.diligence, 'admin_note', coalesce(r.admin_note, '')
+        ) order by a.team_no, a.reviewer_no)
+        from team_private.pr_assignments a left join team_private.pr_reviews r on r.assignment_id = a.id), '[]'::jsonb),
+      'rebuttals', coalesce((select jsonb_agg(to_jsonb(b) order by b.team_no, b.pos)
+        from team_private.pr_rebuttals b where btrim(b.body) <> ''), '[]'::jsonb)));
+  end if;
+  return result;
+end $$;
+
+-- Errors are raised as short keys (pr:closed, pr:scores, ...) that the page translates.
+create or replace function public.sts2016_pr_action(action text, payload jsonb default '{}'::jsonb) returns jsonb
+language plpgsql security definer set search_path='' as $$
+declare
+  me team_private.profiles; s team_private.pr_settings; a team_private.pr_assignments;
+  my_team integer; submit boolean; scores jsonb; strengths jsonb; weaknesses jsonb;
+  current_status text; item jsonb; no integer;
+begin
+  if auth.uid() is null then raise exception 'pr:auth'; end if;
+  select * into me from team_private.profiles where id = auth.uid();
+  if me.id is null then raise exception 'pr:auth'; end if;
+  select * into s from team_private.pr_settings;
+
+  if action = 'save_review' then
+    select * into a from team_private.pr_assignments
+      where id::text = payload->>'assignment_id' and reviewer = me.student_number;
+    if a.id is null then raise exception 'pr:auth'; end if;
+    if not s.open or (s.review_deadline is not null and now() > s.review_deadline) then raise exception 'pr:closed'; end if;
+    submit := coalesce((payload->>'submit')::boolean, false);
+    select status into current_status from team_private.pr_reviews where assignment_id = a.id;
+    -- A submitted review is only ever replaced by another complete one.
+    if current_status = 'submitted' and not submit then return jsonb_build_object('status', 'submitted'); end if;
+
+    scores := payload->'scores';
+    if scores is null or jsonb_typeof(scores) <> 'array' or jsonb_array_length(scores) <> s.criteria
+      or exists (select 1 from jsonb_array_elements(scores) e
+                 where jsonb_typeof(e) not in ('number', 'null') or (jsonb_typeof(e) = 'number' and e::text !~ '^[1-5]$'))
+      or (submit and exists (select 1 from jsonb_array_elements(scores) e where jsonb_typeof(e) = 'null')) then
+      raise exception 'pr:scores';
+    end if;
+    strengths := team_private.pr_points(payload->'strengths', submit);
+    weaknesses := team_private.pr_points(payload->'weaknesses', submit);
+
+    insert into team_private.pr_reviews (assignment_id, scores, strengths, weaknesses, status, submitted_at)
+    values (a.id, scores, strengths, weaknesses, case when submit then 'submitted' else 'draft' end, case when submit then now() end)
+    on conflict (assignment_id) do update set
+      scores = excluded.scores, strengths = excluded.strengths, weaknesses = excluded.weaknesses,
+      status = excluded.status, updated_at = now(),
+      submitted_at = coalesce(excluded.submitted_at, team_private.pr_reviews.submitted_at);
+    return jsonb_build_object('status', case when submit then 'submitted' else 'draft' end);
+
+  elsif action = 'save_rebuttal' then
+    select team_no into my_team from team_private.pr_team_members where student_number = me.student_number;
+    if my_team is null or not s.released then raise exception 'pr:auth'; end if;
+    if s.rebuttal_deadline is not null and now() > s.rebuttal_deadline then raise exception 'pr:closed'; end if;
+    if jsonb_typeof(payload->'items') is distinct from 'array' then raise exception 'pr:invalid'; end if;
+    for item in select * from jsonb_array_elements(payload->'items') loop
+      if (item->>'pos') !~ '^[1-3]$' or length(coalesce(item->>'body', '')) > 5000 then raise exception 'pr:invalid'; end if;
+      no := case when (item->>'reviewer_no') ~ '^\d+$' then (item->>'reviewer_no')::integer end;
+      if not exists (select 1 from team_private.pr_assignments x where x.team_no = my_team and x.reviewer_no = no) then no := null; end if;
+      insert into team_private.pr_rebuttals (team_no, pos, reviewer_no, body)
+      values (my_team, (item->>'pos')::integer, no, coalesce(item->>'body', ''))
+      on conflict (team_no, pos) do update set reviewer_no = excluded.reviewer_no, body = excluded.body, updated_at = now();
+    end loop;
+    return jsonb_build_object('ok', true);
+  end if;
+
+  if me.role <> 'admin' then raise exception 'pr:auth'; end if;
+
+  if action = 'setup' then
+    -- Replaces teams and the review assignment. Existing reviews block this unless reset is set.
+    if exists (select 1 from team_private.pr_reviews) and not coalesce((payload->>'reset')::boolean, false) then
+      raise exception 'pr:has_reviews';
+    end if;
+    -- Supabase blocks DELETE and UPDATE without WHERE on API requests (pg-safeupdate).
+    delete from team_private.pr_rebuttals where true;
+    delete from team_private.pr_assignments where true;
+    delete from team_private.pr_team_members where true;
+    delete from team_private.pr_teams where team_no not in (select (t->>'team_no')::integer from jsonb_array_elements(payload->'teams') t);
+    insert into team_private.pr_teams (team_no, title)
+      select (t->>'team_no')::integer, t->>'title' from jsonb_array_elements(payload->'teams') t
+      on conflict (team_no) do update set title = excluded.title;
+    insert into team_private.pr_team_members (student_number, team_no)
+      select m, (t->>'team_no')::integer from jsonb_array_elements(payload->'teams') t, jsonb_array_elements_text(t->'members') m;
+    insert into team_private.pr_assignments (reviewer, team_no, reviewer_no)
+      select x->>'reviewer', (x->>'team_no')::integer, (x->>'reviewer_no')::integer from jsonb_array_elements(payload->'assignments') x;
+    if exists (select 1 from team_private.pr_assignments x join team_private.pr_team_members m
+               on m.student_number = x.reviewer and m.team_no = x.team_no) then
+      raise exception 'pr:self_review';
+    end if;
+    return jsonb_build_object('teams', (select count(*) from team_private.pr_teams),
+      'assignments', (select count(*) from team_private.pr_assignments));
+
+  elsif action = 'materials' then
+    for item in select * from jsonb_array_elements(payload->'rows') loop
+      if exists (select 1 from (values (item->>'youtube_url'), (item->>'report_url'), (item->>'slides_url')) v(u)
+                 where u is not null and u !~* '^https?://') then
+        raise exception 'pr:invalid';
+      end if;
+      update team_private.pr_teams set youtube_url = item->>'youtube_url', report_url = item->>'report_url', slides_url = item->>'slides_url'
+        where team_no = (item->>'team_no')::integer;
+    end loop;
+    return jsonb_build_object('ok', true);
+
+  elsif action = 'settings' then
+    update team_private.pr_settings set
+      open = coalesce((payload->>'open')::boolean, false),
+      review_deadline = (payload->>'review_deadline')::timestamptz,
+      rebuttal_deadline = (payload->>'rebuttal_deadline')::timestamptz,
+      released = coalesce((payload->>'released')::boolean, false)
+      where id;
+    return jsonb_build_object('ok', true);
+
+  elsif action = 'grade' then
+    update team_private.pr_reviews set
+      invalid = coalesce((payload->>'invalid')::boolean, false),
+      invalid_reason = left(coalesce(payload->>'invalid_reason', ''), 1000),
+      diligence = (payload->>'diligence')::integer,
+      admin_note = left(coalesce(payload->>'admin_note', ''), 2000)
+      where assignment_id::text = payload->>'assignment_id';
+    if not found then raise exception 'pr:invalid'; end if;
+    return jsonb_build_object('ok', true);
+  end if;
+
+  raise exception 'pr:invalid';
+end $$;
+
+revoke all on function team_private.pr_points(jsonb, boolean) from public, anon, authenticated;
+revoke all on function public.sts2016_pr_read() from public, anon;
+revoke all on function public.sts2016_pr_action(text, jsonb) from public, anon;
+grant execute on function public.sts2016_pr_read() to authenticated;
+grant execute on function public.sts2016_pr_action(text, jsonb) to authenticated;
+commit;
