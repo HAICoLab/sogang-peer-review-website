@@ -1,0 +1,31 @@
+# Sends the ENG2112 review reminder on the deadline day at about 10:00 KST.
+# A manual run only counts who would get it, unless "send" is ticked.
+name: Review reminder
+on:
+  schedule:
+    - cron: '52 0 10 12 *' # 09:52 KST on December 10; GitHub often starts scheduled runs a few minutes late
+  workflow_dispatch:
+    inputs:
+      send:
+        description: Really send the mails now
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: node ops/reminder.mjs
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          REMINDER_NAMES: ${{ secrets.REMINDER_NAMES }}
+          REMINDER_DATE: '2026-12-10'
+          DRY_RUN: ${{ (github.event_name == 'schedule' || inputs.send) && '' || '1' }}
