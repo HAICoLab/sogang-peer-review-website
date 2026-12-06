@@ -72,6 +72,7 @@ function route() {
   const { t, data } = state;
   const el = main();
   if (!state.email) return loginView(el);
+  if (state.api.recovery()) return newPasswordView(el);
   if (!data) return;
   if (data.enrollment_required) {
     el.innerHTML = `<div class="card narrow"><h1>${esc(t.enrollTitle)}</h1><p class="sub">${esc(t.enrollBody)}</p>
@@ -89,23 +90,65 @@ function route() {
 }
 export const redraw = route;
 
-async function loginView(el) {
+async function loginView(el, mode = 'signin') {
   const { t, api } = state;
   // The local test server signs in by picking an account; the real site asks for a password.
   const users = api.dev ? await api.devUsers() : null;
+  if (mode === 'forgot') {
+    el.innerHTML = `<form class="card narrow" id="forgot">
+      <h1>${esc(t.forgotTitle)}</h1><p class="sub">${esc(t.forgotBody)}</p>
+      <div class="field"><label for="email">${esc(t.email)}</label><input id="email" name="email" type="email" autocomplete="username" required></div>
+      <div class="actions"><button class="btn" type="submit">${esc(t.forgotSend)}</button><span class="state" role="status"></span></div>
+      <p class="small"><button type="button" class="link" data-back>${esc(t.backToSignIn)}</button></p></form>`;
+    el.querySelector('[data-back]').onclick = () => loginView(el);
+    el.querySelector('#forgot').onsubmit = async (e) => {
+      e.preventDefault();
+      const note = el.querySelector('.state'), btn = el.querySelector('button[type=submit]');
+      btn.disabled = true;
+      try {
+        await api.resetPassword(new FormData(e.target).get('email'));
+        el.querySelector('#forgot').innerHTML = `<h1>${esc(t.forgotTitle)}</h1><p class="notice">${esc(t.forgotSent)}</p>
+          <p class="small"><button type="button" class="link" data-back>${esc(t.backToSignIn)}</button></p>`;
+        el.querySelector('[data-back]').onclick = () => loginView(el);
+      } catch (err) { btn.disabled = false; note.className = 'state err'; note.textContent = String(err.message).includes('pr:wait') ? t.forgotWait : t.errSignInLater; }
+    };
+    return;
+  }
   el.innerHTML = `<form class="card narrow" id="login">
     <h1>${esc(t.signInTitle)}</h1><p class="sub">${esc(users ? '시험용 화면입니다. 계정을 골라 비밀번호 없이 들어갑니다. 실제 사이트에는 이 목록이 없습니다.' : t.signInBody)}</p>
+    ${api.linkExpired ? `<p class="notice warn">${esc(t.linkExpired)}</p>` : ''}
     <div class="field"><label for="email">${esc(t.email)}</label>${users
       ? `<select id="email" name="email">${users.map((u) => `<option value="${esc(u.email)}">${esc(u.label)}</option>`).join('')}</select>`
       : '<input id="email" name="email" type="email" autocomplete="username" required>'}</div>
     ${users ? '' : `<div class="field"><label for="password">${esc(t.password)}</label><input id="password" name="password" type="password" autocomplete="current-password" required></div>`}
     <div class="actions"><button class="btn" type="submit">${esc(t.signIn)}</button><span class="state err" role="status"></span></div>
-    <p class="small">${esc(t.forgot)}</p></form>`;
+    <p class="small"><button type="button" class="link" data-forgot>${esc(t.forgot)}</button></p></form>`;
+  el.querySelector('[data-forgot]').onclick = () => loginView(el, 'forgot');
   el.querySelector('#login').onsubmit = async (e) => {
     e.preventDefault();
     const form = new FormData(e.target);
     try { await api.signIn(form.get('email'), form.get('password')); await refresh(); }
     catch (err) { el.querySelector('.state').textContent = String(err.message).includes('pr:signin') ? t.errSignIn : t.errSignInLater; }
+  };
+}
+
+// Shown after a password reset link: nothing else opens until a new password is set.
+function newPasswordView(el) {
+  const { t, api } = state;
+  el.innerHTML = `<form class="card narrow" id="newpw">
+    <h1>${esc(t.newPwTitle)}</h1><p class="sub">${esc(t.newPwBody)}</p>
+    <div class="field"><label for="pw1">${esc(t.newPw)}</label><input id="pw1" name="pw1" type="password" autocomplete="new-password" minlength="8" required></div>
+    <div class="field"><label for="pw2">${esc(t.newPwAgain)}</label><input id="pw2" name="pw2" type="password" autocomplete="new-password" minlength="8" required></div>
+    <div class="actions"><button class="btn" type="submit">${esc(t.newPwSave)}</button><span class="state err" role="status"></span></div></form>`;
+  el.querySelector('#newpw').onsubmit = async (e) => {
+    e.preventDefault();
+    const form = new FormData(e.target), note = el.querySelector('.state');
+    if (form.get('pw1') !== form.get('pw2')) { note.textContent = t.newPwMismatch; return; }
+    try { await api.setPassword(form.get('pw1')); location.hash = '#/'; await refresh(); }
+    catch (err) {
+      const m = String(err.message);
+      note.textContent = m.includes('pr:same_password') ? t.newPwSame : m.includes('pr:weak_password') ? t.newPwWeak : t.errSignInLater;
+    }
   };
 }
 
