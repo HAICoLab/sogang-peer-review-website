@@ -1,0 +1,13 @@
+{
+  "name": "sogang-peer-review",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sql": "node sql/build.mjs",
+    "dev": "node dev/server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1"
+  }
+}

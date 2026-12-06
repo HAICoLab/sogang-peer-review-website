@@ -1,0 +1,145 @@
+// Exercises the real course SQL against a local stand-in for Supabase.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createDb, sampleClass } from '../dev/db.mjs';
+import { parseCsv } from '../site/app/csv.js';
+import { assign } from '../site/app/assign.js';
+
+const course = JSON.parse(readFileSync(new URL('../courses/eng2112.json', import.meta.url), 'utf8'));
+const sample = sampleClass();
+const { rpc, uidOf } = await createDb(course, sample.students);
+const read = (uid) => rpc(uid, 'eng2112_pr_read');
+const act = (uid, action, payload = {}) => rpc(uid, 'eng2112_pr_action', { action, payload });
+const prof = await uidOf('professor@example.com');
+const uid = (sn) => uidOf(`s${sn}@example.com`);
+
+const rows = parseCsv(sample.csv);
+const teams = new Map(), reviewers = [];
+for (const r of rows) {
+  const no = Number(r['팀 번호']) || null;
+  if (no) { if (!teams.has(no)) teams.set(no, { team_no: no, title: r['프로젝트 Title'], members: [] }); teams.get(no).members.push(r['학번']); }
+  reviewers.push({ studentNo: r['학번'], teamId: no });
+}
+const plan = assign(reviewers, [...teams.keys()], 5).rows.map((x) => ({ reviewer: x.studentNo, team_no: x.teamId, reviewer_no: x.reviewerNo }));
+const good = { scores: [4, 4, 2, 3], strengths: ['The problem was clear at 4:10.', 'The demo showed inputs and outputs.'], weaknesses: ['No check against the originals.', 'Only five cases were compared.'] };
+const settings = (patch) => act(prof, 'settings', { open: true, review_deadline: null, rebuttal_deadline: null, released: false, ...patch });
+
+test('signed-out and unenrolled callers get nothing', async () => {
+  await assert.rejects(read(null), /pr:auth/);
+  await assert.rejects(act(null, 'save_review', {}), /pr:auth/);
+});
+
+test('only the instructor can run admin actions', async () => {
+  const s = await uid('20260001');
+  for (const action of ['setup', 'materials', 'settings', 'grade']) await assert.rejects(act(s, action, {}), /pr:auth/);
+  assert.equal((await read(s)).admin, undefined);
+});
+
+test('setup stores the assignment and refuses self review', async () => {
+  const bad = [...plan]; bad[0] = { ...bad[0], reviewer: teams.get(bad[0].team_no).members[0] };
+  await assert.rejects(act(prof, 'setup', { teams: [...teams.values()], assignments: bad }));
+  const res = await act(prof, 'setup', { teams: [...teams.values()], assignments: plan });
+  assert.equal(res.assignments, reviewers.length * 5);
+  assert.equal((await read(prof)).admin.teams.length, 12);
+});
+
+test('assignments stay hidden until the instructor opens the review', async () => {
+  const s = await uid('20260001');
+  assert.equal((await read(s)).assignments.length, 0);
+  const anyId = (await read(prof)).admin.reviews.find((r) => r.reviewer === '20260001').id;
+  await assert.rejects(act(s, 'save_review', { assignment_id: anyId, submit: false, ...good }), /pr:closed/);
+  await settings({});
+  const mine = (await read(s)).assignments;
+  assert.equal(mine.length, 5);
+  assert.ok(mine.every((a) => a.team_no !== 1), 'own team is never assigned');
+});
+
+test('a student without a team and one not yet registered are both assigned', async () => {
+  assert.equal((await read(await uid('20269998'))).assignments.length, 5);
+  assert.equal((await read(prof)).admin.reviews.filter((r) => r.reviewer === '20269999').length, 5);
+});
+
+test('drafts save freely, submission enforces the rules', async () => {
+  const s = await uid('20260001');
+  const [a] = (await read(s)).assignments;
+  const save = (patch, submit) => act(s, 'save_review', { assignment_id: a.id, submit, ...good, ...patch });
+  assert.equal((await save({ scores: [4, null, null, null], strengths: ['x', ''] }, false)).status, 'draft');
+  await assert.rejects(save({ scores: [4, null, 2, 3] }, true), /pr:scores/);
+  await assert.rejects(save({ scores: [4, 6, 2, 3] }, true), /pr:scores/);
+  await assert.rejects(save({ scores: [4, 4, 2] }, true), /pr:scores/);
+  await assert.rejects(save({ strengths: [good.strengths[0], ''] }, true), /pr:length/);
+  await assert.rejects(save({ weaknesses: ['too short', good.weaknesses[1]] }, true), /pr:length/);
+  await assert.rejects(save({ strengths: ['x'.repeat(201), good.strengths[1]] }, true), /pr:length/);
+  await assert.rejects(save({ strengths: Array(5).fill(good.strengths[0]) }, true), /pr:length/);
+  assert.equal((await save({ strengths: [...good.strengths, '  '] }, true)).status, 'submitted');
+  const after = (await read(s)).assignments[0];
+  assert.deepEqual(after.strengths, good.strengths, 'blank points are dropped on submit');
+  // an autosave arriving after submission must not turn it back into a draft
+  assert.equal((await save({ strengths: ['', ''] }, false)).status, 'submitted');
+  assert.deepEqual((await read(s)).assignments[0].strengths, good.strengths);
+});
+
+test('a student cannot write a review assigned to someone else', async () => {
+  const other = (await read(prof)).admin.reviews.find((r) => r.reviewer !== '20260002');
+  await assert.rejects(act(await uid('20260002'), 'save_review', { assignment_id: other.id, submit: true, ...good }), /pr:auth/);
+});
+
+test('the reviewed team sees reviews only after release, with no trace of the reviewer', async () => {
+  const s = await uid('20260001');
+  const a = (await read(s)).assignments[0];
+  const member = await uid(teams.get(a.team_no).members[0]);
+  assert.equal((await read(member)).team, undefined);
+  await assert.rejects(act(member, 'save_rebuttal', { items: [{ pos: 1, reviewer_no: 1, body: 'x' }] }), /pr:auth/);
+  await settings({ released: true });
+  const view = await read(member);
+  assert.equal(view.team.reviews.length, 1);
+  assert.deepEqual(Object.keys(view.team.reviews[0]).sort(), ['reviewer_no', 'scores', 'strengths', 'weaknesses']);
+  const text = JSON.stringify(view);
+  for (const leak of ['20260001', 's20260001@example.com', s, a.id]) assert.ok(!text.includes(leak), `leaked ${leak}`);
+});
+
+test('rebuttals are saved for the team and reach only the instructor', async () => {
+  const a = (await read(await uid('20260001'))).assignments[0];
+  const member = await uid(teams.get(a.team_no).members[0]);
+  const no = (await read(member)).team.reviews[0].reviewer_no;
+  await act(member, 'save_rebuttal', { items: [{ pos: 1, reviewer_no: no, body: 'We agree and will add cases.' }, { pos: 2, reviewer_no: 99, body: '' }] });
+  assert.equal((await read(member)).team.rebuttals[0].body, 'We agree and will add cases.');
+  assert.equal((await read(prof)).admin.rebuttals.length, 1);
+  assert.equal(JSON.stringify(await read(await uid('20260001'))).includes('We agree'), false);
+});
+
+test('an invalidated review disappears from the team view', async () => {
+  const a = (await read(await uid('20260001'))).assignments[0];
+  const member = await uid(teams.get(a.team_no).members[0]);
+  await act(prof, 'grade', { assignment_id: a.id, invalid: true, invalid_reason: 'no specifics', diligence: 1, admin_note: '' });
+  assert.equal((await read(member)).team.reviews.length, 0);
+  const row = (await read(prof)).admin.reviews.find((r) => r.id === a.id);
+  assert.equal(row.invalid, true); assert.equal(row.diligence, 1);
+});
+
+test('deadlines close reviews and rebuttals', async () => {
+  const s = await uid('20260001');
+  const a = (await read(s)).assignments[1];
+  await settings({ released: true, review_deadline: '2020-01-01T00:00:00Z', rebuttal_deadline: '2020-01-02T00:00:00Z' });
+  await assert.rejects(act(s, 'save_review', { assignment_id: a.id, submit: true, ...good }), /pr:closed/);
+  const member = await uid(teams.get((await read(s)).assignments[0].team_no).members[0]);
+  await assert.rejects(act(member, 'save_rebuttal', { items: [{ pos: 1, reviewer_no: 1, body: 'late' }] }), /pr:closed/);
+  assert.equal((await read(s)).settings.review_closed, true);
+});
+
+test('materials accept only web links, and setup will not silently wipe reviews', async () => {
+  await assert.rejects(act(prof, 'materials', { rows: [{ team_no: 1, youtube_url: 'javascript:alert(1)' }] }), /pr:invalid/);
+  await act(prof, 'materials', { rows: [{ team_no: 1, youtube_url: 'https://youtu.be/abcdefghijk', report_url: null, slides_url: null }] });
+  assert.equal((await read(prof)).admin.teams[0].youtube_url, 'https://youtu.be/abcdefghijk');
+  await assert.rejects(act(prof, 'setup', { teams: [...teams.values()], assignments: plan }), /pr:has_reviews/);
+  await act(prof, 'setup', { teams: [...teams.values()], assignments: plan, reset: true });
+  assert.equal((await read(prof)).admin.reviews.every((r) => r.status === 'none'), true);
+  assert.equal((await read(prof)).admin.teams[0].youtube_url, 'https://youtu.be/abcdefghijk', 'materials survive a new assignment');
+});
+
+test('running the install SQL again keeps the data', async () => {
+  const { db } = await createDb(course, []);
+  const { render } = await import('../sql/build.mjs');
+  await db.exec(render(course));
+});

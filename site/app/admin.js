@@ -1,0 +1,242 @@
+// Instructor pages. Only an account with the admin role receives data.admin from the server.
+import { esc, materialsHtml, redraw, refresh, reviewCardHtml, state } from './app.js';
+import { assign, stats } from './assign.js';
+import { download, parseCsv, pick, toCsv } from './csv.js';
+import { errorText, fromKstInput, toKstInput } from './i18n.js';
+import { peerScore, reviewScore } from './scoring.js';
+
+const fmt = (n, digits = 2) => (n === null || n === undefined || Number.isNaN(n) ? '–' : n.toFixed(digits));
+
+// Student names are not stored in the database. They are read from the roster file the
+// instructor loads and kept only in this browser.
+const namesKey = () => `pr-names-${state.config.prefix}`;
+const names = () => JSON.parse(localStorage.getItem(namesKey()) ?? '{}');
+const who = (sn) => (names()[sn] ? `${names()[sn]} (${sn})` : sn);
+
+function teamRows() {
+  const { admin } = state.data;
+  return admin.teams.map((t) => {
+    const mine = admin.reviews.filter((r) => r.team_no === t.team_no);
+    const valid = mine.filter((r) => r.status === 'submitted' && !r.invalid);
+    return {
+      ...t, assigned: mine.length, submitted: mine.filter((r) => r.status === 'submitted').length, valid: valid.length,
+      peer: peerScore(valid.map((r) => reviewScore(r.scores))),
+      means: Array.from({ length: state.data.settings.criteria }, (_, i) => (valid.length ? valid.reduce((a, r) => a + r.scores[i], 0) / valid.length : null)),
+      rebuttals: admin.rebuttals.filter((b) => b.team_no === t.team_no).length,
+    };
+  });
+}
+
+function studentRows() {
+  const { admin } = state.data;
+  return admin.roster.map((s) => {
+    const mine = admin.reviews.filter((r) => r.reviewer === s.student_number);
+    const graded = mine.filter((r) => r.diligence !== null);
+    return {
+      ...s, assigned: mine.length, submitted: mine.filter((r) => r.status === 'submitted').length,
+      drafts: mine.filter((r) => r.status === 'draft').length, invalid: mine.filter((r) => r.invalid).length,
+      diligence: graded.length ? graded.reduce((a, r) => a + r.diligence, 0) / graded.length : null,
+    };
+  });
+}
+
+export function renderAdmin(el, path) {
+  if (path[0] === 'team' && path[1]) return teamDetail(el, Number(path[1]));
+  overview(el);
+}
+
+function overview(el) {
+  const { data, config, api, t } = state;
+  const { admin, settings } = data;
+  const teams = teamRows().sort((a, b) => (b.peer ?? -1) - (a.peer ?? -1));
+  const students = studentRows();
+  const total = admin.reviews.length, done = admin.reviews.filter((r) => r.status === 'submitted').length;
+  const written = admin.reviews.some((r) => r.status !== 'none');
+  const withMaterials = admin.teams.filter((x) => x.youtube_url || x.report_url || x.slides_url).length;
+  const crit = config.criteria.slice(0, settings.criteria);
+
+  el.innerHTML = `<h1>관리자</h1><p class="sub">제출 ${done} / ${total} · 리뷰어가 누구인지는 이 화면에서만 보입니다.</p>
+
+    <details class="card" id="setup" ${admin.teams.length ? '' : 'open'}>
+      <summary>1. 팀과 리뷰 배정 ${admin.teams.length ? `<span class="small">· ${admin.teams.length}팀, 배정 ${total}건 저장됨</span>` : ''}</summary>
+      <p class="small">명단 CSV를 고르면 이 브라우저에서 배정을 계산해 미리 보여줍니다. 저장을 누르기 전에는 아무것도 바뀌지 않습니다.<br>
+        필요한 열: <code>팀 번호</code>, <code>학번</code>, <code>프로젝트 Title</code>, (선택) <code>이름</code>. 팀 번호가 빈 학생은 리뷰만 합니다. 이름은 DB에 저장하지 않고 이 브라우저에만 둡니다.</p>
+      <div class="row"><div><label class="small" for="roster-file">명단 CSV</label><input id="roster-file" type="file" accept=".csv,text/csv"></div>
+        <div class="fit"><label class="small" for="per">1인당 리뷰 수</label><input id="per" type="number" min="1" max="20" value="5" style="width:110px"></div></div>
+      <div id="setup-preview"></div>
+    </details>
+
+    <details class="card" id="materials">
+      <summary>2. 평가 자료 <span class="small">· ${withMaterials} / ${admin.teams.length}팀 등록됨</span></summary>
+      <p class="small">열: <code>team_no</code>, <code>youtube_url</code>, <code>report_url</code>, <code>slides_url</code>. 파일에 있는 팀의 세 링크를 파일 내용으로 바꿉니다.</p>
+      <div class="row"><div><input id="materials-file" type="file" accept=".csv,text/csv" aria-label="평가 자료 CSV"></div></div>
+      <p class="state" id="materials-state" role="status"></p>
+    </details>
+
+    <form class="card" id="settings"><h2>3. 일정과 공개</h2>
+      <div class="row">
+        <div><label class="small" for="rd">리뷰 마감 (한국 시간)</label><input id="rd" type="datetime-local" name="review_deadline" value="${toKstInput(settings.review_deadline)}"></div>
+        <div><label class="small" for="bd">반박 마감 (한국 시간)</label><input id="bd" type="datetime-local" name="rebuttal_deadline" value="${toKstInput(settings.rebuttal_deadline)}"></div>
+        <div><label class="check"><input type="checkbox" name="open" ${settings.open ? 'checked' : ''}> 리뷰 시작 (학생에게 배정 공개)</label>
+          <label class="check"><input type="checkbox" name="released" ${settings.released ? 'checked' : ''}> 반박 시작 (각 팀에 받은 리뷰 공개)</label></div>
+        <div class="fit"><button class="btn" type="submit">저장</button></div></div>
+      <p class="small">무효 처리한 리뷰는 팀에 보이지 않고 점수 계산에서도 빠집니다. 공개 전에 무효 리뷰를 정리해 주세요. <span class="state" role="status"></span></p>
+    </form>
+
+    <section class="card"><div class="review-head"><h2 style="margin:0">팀별 동료 평가 점수</h2>
+        <span><button class="link" data-export="teams">팀 점수 CSV</button> · <button class="link" data-export="reviews">리뷰 전체 CSV</button></span></div>
+      <p class="small">동료 점수 = 유효 리뷰별 항목 평균에서 최고·최저 하나씩 제외한 평균. 점수순 정렬.</p>
+      <div class="scroll"><table><thead><tr><th>순위</th><th>팀</th><th>프로젝트</th><th class="num">인원</th><th class="num">제출</th><th class="num">유효</th>
+        <th class="num">동료 점수</th>${crit.map((c) => `<th class="num">${esc(c.ko.name)}</th>`).join('')}<th class="num">반박</th></tr></thead>
+        <tbody>${teams.map((x, i) => `<tr><td>${x.peer === null ? '–' : i + 1}</td>
+          <td style="white-space:nowrap"><a href="#/admin/team/${x.team_no}">${x.team_no}팀</a></td><td>${esc(x.title)}</td>
+          <td class="num">${x.members.length}</td><td class="num">${x.submitted}/${x.assigned}</td><td class="num">${x.valid}</td>
+          <td class="num"><b>${fmt(x.peer)}</b></td>${x.means.map((m) => `<td class="num">${fmt(m)}</td>`).join('')}<td class="num">${x.rebuttals}</td></tr>`).join('')}</tbody></table></div>
+    </section>
+
+    <section class="card"><div class="review-head"><h2 style="margin:0">학생별 리뷰 현황</h2><button class="link" data-export="students">학생 현황 CSV</button></div>
+      <div class="scroll"><table><thead><tr><th>팀</th><th>학생</th><th>이메일</th><th>가입</th><th class="num">제출</th><th class="num">임시저장</th><th class="num">무효</th><th class="num">성실도 평균</th></tr></thead>
+        <tbody>${students.map((s) => `<tr><td>${s.team_no ?? '–'}</td><td>${esc(who(s.student_number))}</td><td>${esc(s.email ?? '')}</td>
+          <td>${s.registered ? '' : '<span class="badge bad">미가입</span>'}</td>
+          <td class="num">${s.assigned ? `<span class="badge ${s.submitted === s.assigned ? 'submitted' : s.submitted ? 'draft' : ''}">${s.submitted}/${s.assigned}</span>` : '–'}</td>
+          <td class="num">${s.drafts}</td><td class="num">${s.invalid || ''}</td><td class="num">${fmt(s.diligence)}</td></tr>`).join('')}</tbody></table></div>
+    </section>`;
+
+  // 1. setup: parse the roster, compute the assignment here, show it, save on request
+  const preview = el.querySelector('#setup-preview');
+  let plan = null;
+  const compute = async () => {
+    const file = el.querySelector('#roster-file').files[0];
+    if (!file) return;
+    const rows = parseCsv(await file.text());
+    const known = new Set(admin.roster.map((r) => r.student_number));
+    const teamMap = new Map(), reviewers = [], nameMap = {}, unknown = [];
+    for (const r of rows) {
+      const sn = pick(r, '학번', 'student_number'), teamNo = Number(pick(r, '팀 번호', 'team_no')) || null;
+      if (!sn) continue;
+      if (!known.has(sn)) { unknown.push(sn); continue; }
+      const name = pick(r, '이름', 'name');
+      if (name) nameMap[sn] = name;
+      if (teamNo) {
+        if (!teamMap.has(teamNo)) teamMap.set(teamNo, { team_no: teamNo, title: pick(r, '프로젝트 Title', 'title') || `Team ${teamNo}`, members: [] });
+        teamMap.get(teamNo).members.push(sn);
+      }
+      reviewers.push({ studentNo: sn, teamId: teamNo });
+    }
+    const teamList = [...teamMap.values()].sort((a, b) => a.team_no - b.team_no);
+    const per = Number(el.querySelector('#per').value) || 5;
+    if (teamList.length <= per) { preview.innerHTML = '<p class="notice warn">팀 수가 1인당 리뷰 수보다 많아야 합니다.</p>'; return; }
+    const { rows: assigned, result } = assign(reviewers, teamList.map((x) => x.team_no), per);
+    const st = stats(result, reviewers);
+    const missing = admin.roster.filter((r) => !reviewers.some((x) => x.studentNo === r.student_number)).map((r) => r.student_number);
+    plan = { teams: teamList, assignments: assigned.map((x) => ({ reviewer: x.studentNo, team_no: x.teamId, reviewer_no: x.reviewerNo })), nameMap };
+    preview.innerHTML = `<div class="pre">팀 ${teamList.length}개 · 리뷰어 ${reviewers.length}명 · 리뷰 ${assigned.length}건
+팀당 받는 리뷰: ${Object.entries(st.hist).map(([k, v]) => `${k}개 × ${v}팀`).join(', ')}
+같은 팀원 둘이 같은 팀을 리뷰: ${st.teammateOverlap}건 · 서로 맞리뷰하는 팀 쌍: ${st.mutual}쌍${
+  unknown.length ? `\n⚠ 수업 명단에 없는 학번이라 제외함 (${unknown.length}): ${esc(unknown.join(', '))}` : ''}${
+  missing.length ? `\n⚠ 수업 명단에는 있지만 파일에 없는 학번 (${missing.length}): ${esc(missing.join(', '))}` : ''}</div>
+      ${written ? '<p class="notice warn">이미 작성된 리뷰가 있습니다. 저장하면 <b>기존 리뷰와 반박이 모두 삭제</b>됩니다.</p>' : ''}
+      <div class="actions"><button class="btn" id="setup-save" type="button">${written ? '기존 리뷰를 지우고 배정 저장' : '이 배정 저장'}</button><span class="state" role="status"></span></div>`;
+    preview.querySelector('#setup-save').onclick = async () => {
+      if (written && !confirm('기존 리뷰와 반박이 모두 삭제됩니다. 계속할까요?')) return;
+      try {
+        await api.action('setup', { teams: plan.teams, assignments: plan.assignments, reset: written });
+        localStorage.setItem(namesKey(), JSON.stringify(plan.nameMap));
+        await refresh();
+      } catch (e) { preview.querySelector('.state').className = 'state err'; preview.querySelector('.state').textContent = errorText(t, e, settings); }
+    };
+  };
+  el.querySelector('#roster-file').onchange = compute;
+  el.querySelector('#per').onchange = compute;
+
+  // 2. materials
+  el.querySelector('#materials-file').onchange = async (e) => {
+    const note = el.querySelector('#materials-state');
+    const rows = parseCsv(await e.target.files[0].text())
+      .map((r) => ({ team_no: Number(r.team_no), youtube_url: r.youtube_url || null, report_url: r.report_url || null, slides_url: r.slides_url || null }))
+      .filter((r) => admin.teams.some((x) => x.team_no === r.team_no));
+    try {
+      await api.action('materials', { rows });
+      await refresh();
+    } catch (err) { note.className = 'state err'; note.textContent = `${errorText(t, err, settings)} 링크는 http:// 또는 https://로 시작해야 합니다.`; }
+  };
+
+  // 3. settings
+  el.querySelector('#settings').onsubmit = async (e) => {
+    e.preventDefault();
+    const form = new FormData(e.target), note = e.target.querySelector('.state');
+    try {
+      await api.action('settings', {
+        open: form.has('open'), review_deadline: fromKstInput(form.get('review_deadline')), rebuttal_deadline: fromKstInput(form.get('rebuttal_deadline')), released: form.has('released'),
+      });
+      await refresh();
+    } catch (err) { note.className = 'state err'; note.textContent = errorText(t, err, settings); }
+  };
+
+  el.querySelectorAll('[data-export]').forEach((b) => { b.onclick = () => exportCsv(b.dataset.export); });
+}
+
+function exportCsv(type) {
+  const { admin } = state.data, n = names();
+  const crit = state.config.criteria.slice(0, state.data.settings.criteria);
+  let rows;
+  if (type === 'teams') {
+    rows = teamRows().map((x) => ({
+      team: x.team_no, title: x.title, members: x.members.length, assigned: x.assigned, submitted: x.submitted, valid: x.valid,
+      peer_score: x.peer === null ? '' : x.peer.toFixed(3),
+      ...Object.fromEntries(crit.map((c, i) => [c.en.name, x.means[i] === null ? '' : x.means[i].toFixed(3)])), rebuttals: x.rebuttals,
+    }));
+  } else if (type === 'students') {
+    rows = studentRows().map((s) => ({
+      team: s.team_no ?? '', student_number: s.student_number, name: n[s.student_number] ?? '', email: s.email ?? '', registered: s.registered ? 'yes' : 'no',
+      assigned: s.assigned, submitted: s.submitted, drafts: s.drafts, invalid: s.invalid, diligence_mean: s.diligence === null ? '' : s.diligence.toFixed(2),
+    }));
+  } else {
+    const teamOf = new Map(admin.roster.map((r) => [r.student_number, r.team_no]));
+    rows = admin.reviews.map((r) => ({
+      reviewed_team: r.team_no, reviewer_no: r.reviewer_no, reviewer_student_number: r.reviewer, reviewer_name: n[r.reviewer] ?? '',
+      reviewer_team: teamOf.get(r.reviewer) ?? '', status: r.status,
+      ...Object.fromEntries(crit.map((c, i) => [c.en.name, r.scores[i] ?? ''])),
+      strengths: r.strengths, weaknesses: r.weaknesses, submitted_at: r.submitted_at ?? '',
+      invalid: r.invalid ? 'yes' : '', invalid_reason: r.invalid_reason, diligence: r.diligence ?? '', admin_note: r.admin_note,
+    }));
+  }
+  download(`${state.config.prefix}-peer-review-${type}.csv`, toCsv(rows));
+}
+
+function teamDetail(el, teamNo) {
+  const { data, api, t } = state;
+  const { admin } = data;
+  const team = admin.teams.find((x) => x.team_no === teamNo);
+  if (!team) { el.innerHTML = '<p class="card">팀을 찾을 수 없습니다.</p>'; return; }
+  const teamOf = new Map(admin.roster.map((r) => [r.student_number, r.team_no]));
+  const reviews = admin.reviews.filter((r) => r.team_no === teamNo);
+  const rebuttals = admin.rebuttals.filter((b) => b.team_no === teamNo);
+  el.innerHTML = `<p><a href="#/admin">← 관리자</a></p><p class="tag">${teamNo}팀 · ${esc(team.members.map(who).join(', '))}</p>
+    <h1 class="page-title">${esc(team.title)}</h1>${materialsHtml(team)}
+    ${rebuttals.length ? `<section class="card"><h2>팀의 반박</h2>${rebuttals.map((b) => `<p class="body-label">반박 ${b.pos}${b.reviewer_no ? ` → 리뷰어 ${b.reviewer_no}` : ''}</p><p class="body-text">${esc(b.body)}</p>`).join('')}</section>` : ''}
+    ${reviews.map((r) => reviewCardHtml(r,
+      `<span class="small"> · ${esc(who(r.reviewer))}, ${teamOf.get(r.reviewer) ? `${teamOf.get(r.reviewer)}팀` : '팀 없음'}</span>
+       <span class="badge ${r.status}">${esc(t.status[r.status])}</span> ${r.invalid ? '<span class="badge bad">무효</span>' : ''}`,
+      r.status === 'none' ? '' : `<form class="grade" data-id="${esc(r.id)}"><div class="row">
+        <div class="fit"><label class="check"><input type="checkbox" name="invalid" ${r.invalid ? 'checked' : ''}> 무효 처리</label></div>
+        <div><label class="small">무효 사유</label><input type="text" name="invalid_reason" value="${esc(r.invalid_reason)}"></div>
+        <div class="fit" style="width:110px"><label class="small">성실도 (0~5)</label><input type="number" name="diligence" min="0" max="5" step="1" value="${r.diligence ?? ''}"></div>
+        <div><label class="small">메모 (교수자만 봄)</label><input type="text" name="admin_note" value="${esc(r.admin_note)}"></div>
+        <div class="fit"><button class="btn ghost" type="submit">저장</button></div></div><span class="state" role="status"></span></form>`)).join('')}`;
+  el.querySelectorAll('form.grade').forEach((f) => {
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const form = new FormData(f), note = f.querySelector('.state');
+      const patch = {
+        invalid: form.has('invalid'), invalid_reason: form.get('invalid_reason'),
+        diligence: form.get('diligence') === '' ? null : Number(form.get('diligence')), admin_note: form.get('admin_note'),
+      };
+      try {
+        await api.action('grade', { assignment_id: f.dataset.id, ...patch });
+        Object.assign(admin.reviews.find((r) => r.id === f.dataset.id), patch);
+        redraw();
+      } catch (err) { note.className = 'state err'; note.textContent = errorText(t, err, data.settings); }
+    };
+  });
+}

@@ -1,0 +1,258 @@
+// Shared peer review page. Each course folder supplies a config and calls boot().
+import { createApi } from './api.js';
+import { dict, errorText, formatKst, getLang, setLang } from './i18n.js';
+import { renderAdmin } from './admin.js';
+
+export const state = { config: null, api: null, lang: 'ko', t: null, email: null, data: null };
+export const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const main = () => document.getElementById('main');
+let leave = null; // called before the current view is replaced
+
+export async function boot(config) {
+  state.config = config;
+  state.lang = getLang();
+  state.t = dict(state.lang);
+  document.documentElement.lang = state.lang;
+  state.api = await createApi(config);
+  window.addEventListener('hashchange', route);
+  await refresh();
+}
+
+// Reloads everything this account may see, then redraws the current page.
+export async function refresh() {
+  state.email = await state.api.user();
+  state.data = null;
+  if (state.email) {
+    try { state.data = await state.api.read(); }
+    catch (e) {
+      if (String(e.message).includes('pr:auth')) { await state.api.signOut(); state.email = null; }
+      else { main().innerHTML = `<p class="notice warn">${esc(errorText(state.t, e))}</p>`; return; }
+    }
+  }
+  route();
+}
+
+function header() {
+  const { t, lang, data, config } = state;
+  const links = [];
+  if (data && !data.enrollment_required) {
+    if (data.role !== 'admin' || data.assignments.length) links.push(`<a href="#/">${esc(t.myReviews)}</a>`, `<a href="#/team">${esc(t.myTeam)}</a>`);
+    if (data.role === 'admin') links.push(`<a href="#/admin">${esc(t.admin)}</a>`);
+  }
+  links.push(`<button class="link nav-btn" data-lang>${lang === 'ko' ? 'English' : '한국어'}</button>`);
+  if (state.email) links.push(`<button class="link nav-btn" data-logout>${esc(t.logout)}</button>`);
+  const el = document.getElementById('header');
+  el.innerHTML = `<a href="#/" class="brand"><span class="brand-course">${esc(config.title[lang])}</span><span class="brand-site">${esc(t.site)}</span></a><nav>${links.join('')}</nav>`;
+  el.querySelector('[data-lang]').onclick = () => {
+    state.lang = lang === 'ko' ? 'en' : 'ko';
+    setLang(state.lang);
+    state.t = dict(state.lang);
+    document.documentElement.lang = state.lang;
+    route();
+  };
+  const out = el.querySelector('[data-logout]');
+  if (out) out.onclick = async () => { await state.api.signOut(); location.hash = '#/'; await refresh(); };
+}
+
+function route() {
+  if (leave) { leave(); leave = null; }
+  header();
+  const { t, data } = state;
+  const el = main();
+  if (!state.email) return loginView(el);
+  if (!data) return;
+  if (data.enrollment_required) {
+    el.innerHTML = `<div class="card narrow"><h1>${esc(t.enrollTitle)}</h1><p class="sub">${esc(t.enrollBody)}</p>
+      <a class="btn" href="${esc(state.config.teamBuildingUrl)}">${esc(t.enrollLink)}</a></div>`;
+    return;
+  }
+  const path = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  if (path.length === 0 && data.role === 'admin' && data.assignments.length === 0) path.push('admin');
+  window.scrollTo(0, 0);
+  if (path.length === 0) return dashboardView(el);
+  if (path[0] === 'review' && path[1]) return reviewView(el, path[1]);
+  if (path[0] === 'team') return teamView(el);
+  if (path[0] === 'admin' && data.role === 'admin') return renderAdmin(el, path.slice(1));
+  el.innerHTML = `<p class="card">${esc(t.notFound)}</p>`;
+}
+export const redraw = route;
+
+async function loginView(el) {
+  const { t, api } = state;
+  // The local test server signs in by picking an account; the real site asks for a password.
+  const users = api.dev ? await api.devUsers() : null;
+  el.innerHTML = `<form class="card narrow" id="login">
+    <h1>${esc(t.signInTitle)}</h1><p class="sub">${esc(t.signInBody)}</p>
+    <div class="field"><label for="email">${esc(t.email)}</label>${users
+      ? `<select id="email" name="email">${users.map((u) => `<option value="${esc(u.email)}">${esc(u.label)}</option>`).join('')}</select>`
+      : '<input id="email" name="email" type="email" autocomplete="username" required>'}</div>
+    ${users ? '' : `<div class="field"><label for="password">${esc(t.password)}</label><input id="password" name="password" type="password" autocomplete="current-password" required></div>`}
+    <div class="actions"><button class="btn" type="submit">${esc(t.signIn)}</button><span class="state err" role="status"></span></div>
+    <p class="small">${esc(t.forgot)}</p></form>`;
+  el.querySelector('#login').onsubmit = async (e) => {
+    e.preventDefault();
+    const form = new FormData(e.target);
+    try { await api.signIn(form.get('email'), form.get('password')); await refresh(); }
+    catch { el.querySelector('.state').textContent = t.errSignIn; }
+  };
+}
+
+function dashboardView(el) {
+  const { t, lang, data } = state;
+  const rows = data.assignments;
+  const done = rows.filter((r) => r.status === 'submitted').length;
+  const closed = data.settings.review_closed;
+  if (!data.settings.open) { el.innerHTML = `<h1>${esc(t.myReviews)}</h1><p class="card">${esc(t.notOpen)}</p>`; return; }
+  el.innerHTML = `<h1>${esc(t.myReviews)}</h1>
+    <div class="meta"><div><b>${esc(t.progress(done, rows.length))}</b></div>
+      <div>${esc(t.deadline)}<b>${esc(formatKst(data.settings.review_deadline, lang) ?? t.noDeadline)}</b></div></div>
+    <p class="notice ${closed ? 'warn' : ''}">${esc(closed ? t.deadlinePassed : t.anonymous)}</p>
+    ${rows.length ? '' : `<p class="card">${esc(t.noAssignments)}</p>`}
+    <ul class="list">${rows.map((r) => `<li class="item">
+      <span class="item-no">${esc(t.team(r.team_no))}</span><span class="item-title">${esc(r.title)}</span>
+      <span class="badge ${r.status}">${esc(t.status[r.status])}</span>
+      <a class="btn ${r.status === 'submitted' ? 'ghost' : ''}" href="#/review/${esc(r.id)}">${esc(r.status === 'none' ? t.write : r.status === 'draft' ? t.continue : t.view)}</a>
+    </li>`).join('')}</ul>`;
+}
+
+const youtubeId = (url) => url?.match(/(?:youtu\.be\/|[?&]v=|\/embed\/|\/shorts\/|\/live\/)([\w-]{11})/)?.[1] ?? null;
+const safeUrl = (url) => (url && /^https?:\/\//i.test(url) ? url : null);
+
+export function materialsHtml(team) {
+  const { t } = state;
+  const id = youtubeId(team.youtube_url);
+  const links = [[team.youtube_url, t.video], [team.report_url, t.report], [team.slides_url, t.slides]]
+    .filter(([u]) => safeUrl(u))
+    .map(([u, label]) => `<a class="btn ghost" href="${esc(u)}" target="_blank" rel="noreferrer">${esc(label)} ↗</a>`);
+  return `<div class="card"><h2>${esc(t.materials)}</h2>
+    ${id ? `<div class="video"><iframe src="https://www.youtube-nocookie.com/embed/${id}" title="${esc(t.video)}" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>` : ''}
+    ${links.length ? `<div class="links">${links.join('')}</div>` : `<p class="small">${esc(t.notReady)}</p>`}</div>`;
+}
+
+function reviewView(el, id) {
+  const { t, lang, data, config, api } = state;
+  const a = data.assignments.find((x) => x.id === id);
+  if (!a) { el.innerHTML = `<p class="card">${esc(t.notFound)}</p>`; return; }
+  const s = data.settings;
+  const closed = s.review_closed;
+  const pad = (items) => [...items, ...Array(Math.max(0, s.min_items - items.length)).fill('')];
+  const form = {
+    scores: Array.from({ length: s.criteria }, (_, i) => a.scores[i] ?? null),
+    strengths: pad(a.strengths), weaknesses: pad(a.weaknesses),
+  };
+  let status = a.status, dirty = false, timer = null, note = { kind: '', msg: '' };
+
+  const section = (key, label, hint) => `<div class="field" role="group" aria-labelledby="${key}-label">
+    <label id="${key}-label" for="${key}-0">${esc(label)}<span class="rule">${esc(t.itemsRule(s.min_items, s.item_max))}</span></label>
+    <p class="hint">${esc(hint)}</p>
+    ${form[key].map((item, i) => `<div class="point"><span class="point-no">${i + 1}</span><div>
+      <textarea id="${key}-${i}" data-key="${key}" data-i="${i}" maxlength="${s.item_max}" aria-label="${esc(label)} ${i + 1}" ${closed ? 'disabled' : ''}>${esc(item)}</textarea>
+      <div class="point-foot"><span class="short" data-short></span><span>
+        ${!closed && form[key].length > s.min_items ? `<button type="button" class="link" data-remove="${key}" data-i="${i}">${esc(t.removePoint)}</button> ` : ''}
+        <span data-count></span></span></div></div></div>`).join('')}
+    ${!closed && form[key].length < s.max_items ? `<button type="button" class="link add" data-add="${key}">${esc(t.addPoint)}</button>` : ''}</div>`;
+
+  const draw = () => {
+    el.innerHTML = `<p><a href="#/">${esc(t.back)}</a></p><p class="tag">${esc(t.team(a.team_no))}</p><h1 class="page-title">${esc(a.title)}</h1>
+      ${closed ? `<p class="notice warn">${esc(t.deadlinePassed)}</p>` : ''}
+      <div class="split"><div class="left">${materialsHtml(a)}</div>
+      <form class="card" id="review"><h2>${esc(t.scores)}</h2>
+        ${config.criteria.slice(0, s.criteria).map((c, i) => `<div class="crit" role="radiogroup" aria-labelledby="crit-${i}">
+          <div class="crit-name" id="crit-${i}">${i + 1}. ${esc(c[lang].name)}</div><p class="crit-q">${esc(c[lang].q)}</p>
+          <div class="scale">${config.scale[lang].map((label, j) => `<label>
+            <input type="radio" name="s${i}" value="${j + 1}" ${form.scores[i] === j + 1 ? 'checked' : ''} ${closed ? 'disabled' : ''}><b>${j + 1}</b>${esc(label)}</label>`).join('')}</div></div>`).join('')}
+        ${section('strengths', t.strengths, t.strengthsHint)}${section('weaknesses', t.weaknesses, t.weaknessesHint)}
+        <p class="small note">${esc(t.invalidNote)}</p>
+        ${closed ? '' : `<div class="actions"><button class="btn" type="submit">${esc(status === 'submitted' ? t.resubmit : t.submit)}</button><span class="state ${note.kind}" role="status">${esc(note.msg)}</span></div>`}
+      </form></div>`;
+    el.querySelectorAll('textarea[data-key]').forEach(count);
+    const f = el.querySelector('#review');
+    f.onsubmit = (e) => { e.preventDefault(); save(true); };
+    f.onchange = (e) => { if (e.target.type === 'radio') { form.scores[Number(e.target.name.slice(1))] = Number(e.target.value); changed(); } };
+    f.oninput = (e) => { const d = e.target.dataset; if (d.key) { form[d.key][Number(d.i)] = e.target.value; count(e.target); changed(); } };
+    f.onclick = (e) => {
+      const d = e.target.dataset;
+      if (d.add) form[d.add].push('');
+      else if (d.remove) { form[d.remove].splice(Number(d.i), 1); changed(); }
+      else return;
+      draw();
+    };
+  };
+  const count = (ta) => {
+    const foot = ta.parentElement.querySelector('.point-foot');
+    const n = ta.value.trim().length;
+    foot.querySelector('[data-count]').textContent = `${ta.value.length} / ${s.item_max}`;
+    foot.querySelector('[data-short]').textContent = n > 0 && n < s.item_min ? t.tooShort(s.item_min) : '';
+  };
+  const say = (kind, msg) => { note = { kind, msg }; const n = el.querySelector('.actions .state'); if (n) { n.className = `state ${kind}`; n.textContent = msg; } };
+  const changed = () => {
+    dirty = true;
+    clearTimeout(timer);
+    // Drafts save themselves shortly after typing stops. Submitted reviews change only on resubmit.
+    if (status === 'submitted') say('', t.unsaved);
+    else timer = setTimeout(() => save(false), 1200);
+  };
+  const save = async (submit) => {
+    clearTimeout(timer);
+    if (!submit) say('', t.saving);
+    const btn = el.querySelector('button[type=submit]');
+    if (submit && btn) btn.disabled = true;
+    try {
+      const res = await api.action('save_review', { assignment_id: a.id, submit, ...form });
+      dirty = false;
+      status = res.status;
+      Object.assign(a, { status, scores: [...form.scores], strengths: form.strengths.filter((x) => x.trim()), weaknesses: form.weaknesses.filter((x) => x.trim()) });
+      if (submit) { note = { kind: 'ok', msg: t.submitted }; if (location.hash === `#/review/${a.id}`) draw(); }
+      else say('', t.saved);
+      // A draft saved while leaving the page: show its new status on the list.
+      if (['', '#/'].includes(location.hash)) route();
+    } catch (e) { say('err', errorText(t, e, s)); if (btn) btn.disabled = false; }
+  };
+  const warn = (e) => { if (dirty) e.preventDefault(); };
+  window.addEventListener('beforeunload', warn);
+  leave = () => {
+    window.removeEventListener('beforeunload', warn);
+    if (dirty && status !== 'submitted' && !closed) save(false); // keep the draft when moving to another page
+  };
+  draw();
+}
+
+export function reviewCardHtml(r, extra = '', footer = '') {
+  const { t, lang, config } = state;
+  const points = (items) => `<ol class="points">${items.filter((x) => x.trim()).map((x) => `<li>${esc(x)}</li>`).join('')}</ol>`;
+  return `<article class="card"><div class="review-head"><span class="who">${esc(t.reviewer(r.reviewer_no))} ${extra}</span><span class="tag">OFFICIAL REVIEW</span></div>
+    <div class="chips">${config.criteria.slice(0, state.data.settings.criteria).map((c, i) => `<span class="chip">${esc(c[lang].name)}<b>${esc(r.scores[i] ?? '–')}</b></span>`).join('')}</div>
+    <p class="body-label">${esc(t.strengths)}</p>${points(r.strengths)}
+    <p class="body-label">${esc(t.weaknesses)}</p>${points(r.weaknesses)}${footer}</article>`;
+}
+
+function teamView(el) {
+  const { t, lang, data, api } = state;
+  if (data.team_no === null) { el.innerHTML = `<h1>${esc(t.myTeam)}</h1><p class="card">${esc(t.noTeam)}</p>`; return; }
+  if (!data.team) { el.innerHTML = `<h1>${esc(t.myTeam)}</h1><p class="card">${esc(t.locked)}</p>`; return; }
+  const team = data.team, s = data.settings, closed = s.rebuttal_closed;
+  el.innerHTML = `<p class="tag">${esc(t.team(team.team_no))}</p><h1>${esc(team.title)}</h1><p class="sub">${esc(t.received(team.reviews.length))}</p>
+    ${team.reviews.map((r) => reviewCardHtml(r)).join('')}
+    <form class="card" id="rebuttal"><h2>${esc(t.rebuttal)}</h2><p class="small">${esc(t.rebuttalGuide)}</p>
+      ${s.rebuttal_deadline ? `<p class="small">${esc(t.rebuttalDeadline)}: <b>${esc(formatKst(s.rebuttal_deadline, lang))}</b></p>` : ''}
+      ${closed ? `<p class="notice warn">${esc(t.rebuttalClosed)}</p>` : ''}
+      ${[1, 2, 3].map((pos) => {
+        const b = team.rebuttals.find((x) => x.pos === pos) ?? {};
+        return `<div class="field"><label for="body_${pos}">${esc(t.rebuttalN(pos))}</label>
+          <div class="select-wrap"><select name="reviewer_${pos}" aria-label="${esc(t.toReviewer)}" ${closed ? 'disabled' : ''}>
+            <option value="">${esc(t.toReviewer)}: ${esc(t.choose)}</option>
+            ${team.reviews.map((r) => `<option value="${r.reviewer_no}" ${b.reviewer_no === r.reviewer_no ? 'selected' : ''}>${esc(t.reviewer(r.reviewer_no))}</option>`).join('')}</select></div>
+          <textarea id="body_${pos}" name="body_${pos}" maxlength="5000" ${closed ? 'disabled' : ''}>${esc(b.body ?? '')}</textarea></div>`;
+      }).join('')}
+      ${closed ? '' : `<div class="actions"><button class="btn" type="submit">${esc(t.saveRebuttal)}</button><span class="state" role="status"></span></div>`}</form>`;
+  el.querySelector('#rebuttal').onsubmit = async (e) => {
+    e.preventDefault();
+    const form = new FormData(e.target), note = el.querySelector('#rebuttal .state');
+    const items = [1, 2, 3].map((pos) => ({ pos, reviewer_no: Number(form.get(`reviewer_${pos}`)) || null, body: form.get(`body_${pos}`) }));
+    try {
+      await api.action('save_rebuttal', { items });
+      team.rebuttals = items;
+      note.className = 'state ok'; note.textContent = t.rebuttalSaved;
+    } catch (err) { note.className = 'state err'; note.textContent = errorText(t, err, s); }
+  };
+}

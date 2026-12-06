@@ -1,0 +1,10 @@
+{
+  "course": "ENG2112",
+  "prefix": "eng2112",
+  "schema": "eng2112_private",
+  "criteria": 4,
+  "minItems": 2,
+  "maxItems": 4,
+  "itemMin": 15,
+  "itemMax": 200
+}
