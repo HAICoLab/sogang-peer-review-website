@@ -223,8 +223,8 @@ __marimo__/
 .streamlit/secrets.toml
 
 # peer review: student data and secrets stay local
-ENG2112/
-private/
+/ENG2112/
+/private/
 .env*
 node_modules/
 
