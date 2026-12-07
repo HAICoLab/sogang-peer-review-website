@@ -45,7 +45,8 @@ if (process.argv.includes('--ready')) {
   const assignments = assign(reviewers, [...teams.keys()], 5).rows.map((x) => ({ reviewer: x.studentNo, team_no: x.teamId, reviewer_no: x.reviewerNo }));
   const prof = await uidOf('professor@example.com');
   const act = (action, payload) => rpc(prof, `${course.prefix}_pr_action`, { action, payload });
-  await act('setup', { teams: [...teams.values()], assignments });
+  const names = Object.fromEntries(rows.filter((r) => Number(pick(r, '팀 번호', 'team_no'))).map((r) => [pick(r, '학번', 'student_number'), pick(r, '이름', 'name')]));
+  await act('setup', { teams: [...teams.values()], assignments, names });
   await act('settings', { open: true, review_deadline: '2026-12-10T14:59:00Z', rebuttal_deadline: '2026-12-12T14:59:00Z', released: false });
   const materialsPath = arg('--materials', null); // team_no,youtube_url,report_url,slides_url
   if (materialsPath) {

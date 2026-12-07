@@ -7,8 +7,9 @@ import { peerScore, reviewScore } from './scoring.js';
 
 const fmt = (n, digits = 2) => (n === null || n === undefined || Number.isNaN(n) ? '–' : n.toFixed(digits));
 
-// Student names are not stored in the database. They are read from the roster file the
-// instructor loads and kept only in this browser.
+// The database keeps a name only for students on a team, so teammates can see who is on
+// their team. Everything shown here comes from the roster file the instructor loads, kept
+// in this browser.
 const namesKey = () => `pr-names-${state.config.prefix}`;
 const names = () => JSON.parse(localStorage.getItem(namesKey()) ?? '{}');
 const who = (sn) => (names()[sn] ? `${names()[sn]} (${sn})` : sn);
@@ -158,7 +159,9 @@ function overview(el) {
     preview.querySelector('#setup-save').onclick = async () => {
       if (written && !confirm('기존 리뷰와 반박이 모두 삭제됩니다. 계속할까요?')) return;
       try {
-        await api.action('setup', { teams: plan.teams, assignments: plan.assignments, reset: written });
+        const onTeam = new Set(plan.teams.flatMap((x) => x.members));
+        const teamNames = Object.fromEntries(Object.entries(plan.nameMap).filter(([sn]) => onTeam.has(sn)));
+        await api.action('setup', { teams: plan.teams, assignments: plan.assignments, names: teamNames, reset: written });
         localStorage.setItem(namesKey(), JSON.stringify(plan.nameMap));
         flash = { selector: '#setup-state', text: `배정을 저장했습니다: ${plan.teams.length}팀, 리뷰 ${plan.assignments.length}건` };
         await refresh();

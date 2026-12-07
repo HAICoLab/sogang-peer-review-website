@@ -76,6 +76,7 @@ export function demoApi(config) {
       return {
         course_code: config.courseCode, role: 'student', team_no: 1, settings: settings(s),
         assignments: teams.map(([no, title]) => ({ id: `demo-${no}`, team_no: no, title, youtube_url: VIDEO, report_url: PDF, slides_url: no % 2 ? PDF : null, ...s.reviews[`demo-${no}`] })),
+        my_team: { team_no: 1, title: 'Read It Right: A Tone Checker for Group Chat Messages', members: ['Alex Kim', 'Jamie Park', 'Morgan Lee'] },
         ...(s.released ? { team: { team_no: 1, title: 'Read It Right: A Tone Checker for Group Chat Messages', reviews: received, rebuttals: s.rebuttals } } : {}),
       };
     },

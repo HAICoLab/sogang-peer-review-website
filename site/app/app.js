@@ -333,9 +333,15 @@ export function reviewCardHtml(r, extra = '', footer = '') {
 function teamView(el) {
   const { t, lang, data, api } = state;
   if (data.team_no === null) { el.innerHTML = `<h1>${esc(t.myTeam)}</h1><p class="card">${esc(t.noTeam)}</p>`; return; }
-  if (!data.team) { el.innerHTML = `<h1>${esc(t.myTeam)}</h1><p class="card">${esc(t.locked)}</p>`; return; }
+  const mine = data.my_team, people = (mine?.members ?? []).filter(Boolean);
+  const membersHtml = !mine ? '' : `<p class="small">${esc(people.length === mine.members.length && people.length ? t.teamMembers(people.join(', ')) : t.teamSize(mine.members?.length ?? 0))}</p>`;
+  if (!data.team) {
+    el.innerHTML = `<h1>${esc(t.myTeam)}</h1>${mine ? `<div class="card"><p class="tag">${esc(t.team(mine.team_no))}</p><h2>${esc(mine.title)}</h2>${membersHtml}<p class="small">${esc(t.teamWrong)}</p></div>` : ''}
+      <p class="card">${esc(t.locked)}</p>`;
+    return;
+  }
   const team = data.team, s = data.settings, closed = s.rebuttal_closed;
-  el.innerHTML = `<p class="tag">${esc(t.team(team.team_no))}</p><h1>${esc(team.title)}</h1><p class="sub">${esc(t.received(team.reviews.length))}</p>
+  el.innerHTML = `<p class="tag">${esc(t.team(team.team_no))}</p><h1>${esc(team.title)}</h1>${membersHtml}<p class="sub">${esc(t.received(team.reviews.length))}</p>
     ${team.reviews.map((r) => reviewCardHtml(r)).join('')}
     <form class="card" id="rebuttal"><h2>${esc(t.rebuttal)}</h2><p class="small">${esc(t.rebuttalGuide)}</p>
       ${s.rebuttal_deadline ? `<p class="small">${esc(t.rebuttalDeadline)}: <b>${esc(formatKst(s.rebuttal_deadline, lang))}</b></p>` : ''}

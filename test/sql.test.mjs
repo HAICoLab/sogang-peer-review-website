@@ -44,6 +44,19 @@ test('setup stores the assignment and refuses self review', async () => {
   assert.equal((await read(prof)).admin.teams.length, 12);
 });
 
+test('a student sees the names of their own team and of no other', async () => {
+  const names = Object.fromEntries(rows.filter((r) => Number(r['팀 번호'])).map((r) => [r['학번'], `Name ${r['학번']}`]));
+  await act(prof, 'setup', { teams: [...teams.values()], assignments: plan, names });
+  const [no, team] = [...teams.entries()].find(([, x]) => x.members.length > 1);
+  const mine = (await read(await uid(team.members[0]))).my_team;
+  assert.equal(mine.team_no, no);
+  assert.deepEqual(mine.members, team.members.map((sn) => `Name ${sn}`).sort());
+  const loner = rows.find((r) => !Number(r['팀 번호']));
+  const other = await read(await uid(loner['학번']));
+  assert.equal(other.my_team, undefined);
+  assert.ok(!JSON.stringify(other).includes('Name '));
+});
+
 test('assignments stay hidden until the instructor opens the review', async () => {
   const s = await uid('20260001');
   assert.equal((await read(s)).assignments.length, 0);

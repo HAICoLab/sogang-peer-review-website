@@ -34,6 +34,8 @@ create table if not exists team_private.pr_team_members (
   student_number text primary key references team_private.roster(student_number),
   team_no integer not null references team_private.pr_teams(team_no) on delete cascade
 );
+-- A member's name, shown to that member's own team and to nobody else.
+alter table team_private.pr_team_members add column if not exists name text;
 -- Reviewers are keyed by student number, so a student who has not registered yet can
 -- still be assigned and will see the reviews after enrolling.
 create table if not exists team_private.pr_assignments (
@@ -126,6 +128,14 @@ begin
       join team_private.pr_teams t on t.team_no = a.team_no
       left join team_private.pr_reviews r on r.assignment_id = a.id
       where a.reviewer = me.student_number and s.open), '[]'::jsonb));
+
+  -- A student sees their own team: its number, title and the names of its members.
+  if my_team is not null then
+    result := result || jsonb_build_object('my_team', jsonb_build_object(
+      'team_no', my_team,
+      'title', (select title from team_private.pr_teams where team_no = my_team),
+      'members', (select jsonb_agg(m.name order by m.name) from team_private.pr_team_members m where m.team_no = my_team)));
+  end if;
 
   -- What a team sees about its reviewers is the reviewer number and nothing else:
   -- no student number, account, assignment id or timestamp.
@@ -239,8 +249,8 @@ begin
     insert into team_private.pr_teams (team_no, title)
       select (t->>'team_no')::integer, t->>'title' from jsonb_array_elements(payload->'teams') t
       on conflict (team_no) do update set title = excluded.title;
-    insert into team_private.pr_team_members (student_number, team_no)
-      select m, (t->>'team_no')::integer from jsonb_array_elements(payload->'teams') t, jsonb_array_elements_text(t->'members') m;
+    insert into team_private.pr_team_members (student_number, team_no, name)
+      select m, (t->>'team_no')::integer, nullif(left(btrim(payload->'names'->>m), 100), '') from jsonb_array_elements(payload->'teams') t, jsonb_array_elements_text(t->'members') m;
     insert into team_private.pr_assignments (reviewer, team_no, reviewer_no)
       select x->>'reviewer', (x->>'team_no')::integer, (x->>'reviewer_no')::integer from jsonb_array_elements(payload->'assignments') x;
     if exists (select 1 from team_private.pr_assignments x join team_private.pr_team_members m
