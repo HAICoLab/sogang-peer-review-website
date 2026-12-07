@@ -75,6 +75,24 @@ function demoBar() {
   bar.querySelector('[data-reset]').onclick = async () => { leave = null; api.demoReset(); location.hash = '#/'; await refresh(); };
 }
 
+// A tab left open keeps running the code it loaded. Each release publishes a new version.txt;
+// when it differs from the one this tab first saw, the tab reloads itself. It never does so
+// while a review form is open (leave is set then), and asks at most once a minute.
+let version = null, versionAsked = 0;
+async function reloadIfOutdated() {
+  if (leave || Date.now() - versionAsked < 60_000) return;
+  versionAsked = Date.now();
+  try {
+    const res = await fetch(new URL(`./version.txt?${Date.now()}`, import.meta.url), { cache: 'no-store' });
+    if (!res.ok) return;
+    const now = (await res.text()).trim();
+    if (version === null) version = now;
+    else if (now && now !== version && !leave) location.reload();
+  } catch { /* offline or no version file: keep going */ }
+}
+
+document.addEventListener('visibilitychange', () => { if (!document.hidden) reloadIfOutdated(); });
+
 function route() {
   const staying = rerender;
   rerender = false;
@@ -83,6 +101,7 @@ function route() {
     leave = null;
   }
   shown = location.hash;
+  reloadIfOutdated();
   header();
   const { t, data } = state;
   const el = main();

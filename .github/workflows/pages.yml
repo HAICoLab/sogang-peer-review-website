@@ -21,6 +21,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
+      # An open tab compares this with what it first saw and reloads itself after a new release.
+      - run: echo "$GITHUB_SHA" > site/app/version.txt
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
