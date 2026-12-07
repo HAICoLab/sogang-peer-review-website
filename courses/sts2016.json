@@ -3,7 +3,7 @@
   "prefix": "sts2016",
   "schema": "team_private",
   "criteria": 4,
-  "minItems": 2,
+  "minItems": 1,
   "maxItems": 4,
   "itemMin": 15,
   "itemMax": 200

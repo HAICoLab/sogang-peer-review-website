@@ -16,7 +16,7 @@ create table if not exists team_private.pr_settings (
   rebuttal_deadline timestamptz,
   released boolean not null default false,
   criteria integer not null default 4,
-  min_items integer not null default 2,
+  min_items integer not null default 1,
   max_items integer not null default 4,
   item_min integer not null default 15,
   item_max integer not null default 200

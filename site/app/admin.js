@@ -74,7 +74,7 @@ function overview(el) {
       <p class="small">명단 CSV를 고르면 이 브라우저에서 배정을 계산해 미리 보여줍니다. 저장을 누르기 전에는 아무것도 바뀌지 않습니다.<br>
         필요한 열: <code>팀 번호</code>, <code>학번</code>, <code>프로젝트 Title</code>, (선택) <code>이름</code>. 팀 번호가 빈 학생은 리뷰만 하는 추가 리뷰어입니다. 팀원끼리 먼저 모든 팀을 고르게 나눠 맡고, 추가 리뷰어의 리뷰는 그 위에 리뷰가 적은 팀부터 더해집니다. 과제를 내지 않은 팀은 팀 번호를 비워 두세요. 이름은 DB에 저장하지 않고 이 브라우저에만 둡니다.</p>
       <div class="row"><div><label class="small" for="roster-file">명단 CSV</label><input id="roster-file" type="file" accept=".csv,text/csv"></div>
-        <div class="fit"><label class="small" for="per">1인당 리뷰 수</label><input id="per" type="number" min="1" max="20" value="5" style="width:110px"></div></div>
+        <div class="fit"><label class="small" for="per">1인당 리뷰 수</label><input id="per" type="number" min="1" max="20" value="${state.config.reviewsPerStudent ?? 5}" style="width:110px"></div></div>
       <div id="setup-preview"></div>
       <p class="state" id="setup-state" role="status"></p>
     </details>

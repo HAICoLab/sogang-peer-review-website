@@ -194,7 +194,7 @@ const en = {
     'pr:auth': 'You do not have access. Sign in again.',
     'pr:closed': 'The period has ended, so this could not be saved.',
     'pr:scores': 'Choose a score for every criterion.',
-    'pr:length': (s) => `Write at least ${s.min_items} strengths and ${s.min_items} weaknesses, each between ${s.item_min} and ${s.item_max} characters.`,
+    'pr:length': (s) => `Write at least ${s.min_items} strength${s.min_items === 1 ? '' : 's'} and ${s.min_items} weakness${s.min_items === 1 ? '' : 'es'}, each between ${s.item_min} and ${s.item_max} characters.`,
     'pr:invalid': 'Check what you entered.',
     'pr:has_reviews': 'Reviews have already been written.',
     'pr:self_review': 'A student was assigned their own team, so nothing was saved.',

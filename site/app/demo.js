@@ -11,6 +11,7 @@ const teams = [
   [8, 'Polite or Not? Checking the Tone of Emails to Professors'],
   [11, 'Rhyme Finder: An AI Helper for Writing Song Lyrics'],
   [14, 'Sign Sense: Reading Subway Notices for Foreign Residents'],
+  [17, 'Quiet Hours: Finding an Empty Study Room on Campus'],
 ];
 
 const received = [
@@ -46,7 +47,7 @@ export function demoApi(config) {
   const settings = (s) => ({
     open: true, released: s.released, review_closed: false, rebuttal_closed: false,
     review_deadline: endOfDay(3), rebuttal_deadline: endOfDay(5),
-    criteria: config.criteria.length, min_items: 2, max_items: 4, item_min: 15, item_max: 200,
+    criteria: config.criteria.length, min_items: config.minItems ?? 2, max_items: 4, item_min: 15, item_max: 200,
   });
 
   // Same rules as pr_points in the SQL.
@@ -75,7 +76,7 @@ export function demoApi(config) {
       const s = load();
       return {
         course_code: config.courseCode, role: 'student', team_no: 1, settings: settings(s),
-        assignments: teams.map(([no, title]) => ({ id: `demo-${no}`, team_no: no, title, youtube_url: VIDEO, report_url: PDF, slides_url: no % 2 ? PDF : null, ...s.reviews[`demo-${no}`] })),
+        assignments: teams.slice(0, config.reviewsPerStudent ?? 5).map(([no, title]) => ({ id: `demo-${no}`, team_no: no, title, youtube_url: VIDEO, report_url: PDF, slides_url: no % 2 ? PDF : null, ...s.reviews[`demo-${no}`] })),
         my_team: { team_no: 1, title: 'Read It Right: A Tone Checker for Group Chat Messages', members: ['Alex Kim', 'Jamie Park', 'Morgan Lee'] },
         ...(s.released ? { team: { team_no: 1, title: 'Read It Right: A Tone Checker for Group Chat Messages', reviews: received, rebuttals: s.rebuttals } } : {}),
       };

@@ -13,6 +13,10 @@ export const config = {
   readRpc: 'sts2016_pr_read',
   actionRpc: 'sts2016_pr_action',
   teamBuildingUrl: 'https://haicolab.sogang.ac.kr/courses/sts2026/2026-fall/team-building/',
+  // The course guide asks each student to review six teams, with a short comment: at least
+  // one strength and one point to improve.
+  reviewsPerStudent: 6,
+  minItems: 1,
   // Off until this Supabase project can send mail (custom SMTP and redirect URL).
   passwordReset: false,
   scale: {

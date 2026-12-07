@@ -81,7 +81,7 @@ test('drafts save freely, submission enforces the rules', async () => {
   await assert.rejects(save({ scores: [4, null, 2, 3] }, true), /pr:scores/);
   await assert.rejects(save({ scores: [4, 6, 2, 3] }, true), /pr:scores/);
   await assert.rejects(save({ scores: [4, 4, 2] }, true), /pr:scores/);
-  await assert.rejects(save({ strengths: [good.strengths[0], ''] }, true), /pr:length/);
+  await assert.rejects(save({ strengths: [...good.strengths.slice(0, course.minItems - 1), ''] }, true), /pr:length/); // one point short of the course's minimum
   await assert.rejects(save({ weaknesses: ['too short', good.weaknesses[1]] }, true), /pr:length/);
   await assert.rejects(save({ strengths: ['x'.repeat(201), good.strengths[1]] }, true), /pr:length/);
   await assert.rejects(save({ strengths: Array(5).fill(good.strengths[0]) }, true), /pr:length/);
