@@ -14,6 +14,8 @@ export const config = {
   // Every student watches every presentation and reviews every team but their own (12 of 13),
   // so each review asks for a short comment: at least one strength and one point to improve.
   reviewsPerStudent: 12,
+  // Teams present in class, so there is no video: the practice page shows none either.
+  inPerson: true,
   minItems: 1,
   scale: {
     ko: ['매우 미흡', '미흡', '보통', '우수', '매우 우수'],
