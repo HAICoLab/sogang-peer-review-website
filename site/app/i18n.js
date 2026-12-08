@@ -43,6 +43,7 @@ const ko = {
   noDeadline: '공지로 안내',
   anonymous: '리뷰는 익명입니다. 리뷰를 받는 팀에는 "리뷰어 1"처럼 번호만 표시되고, 누가 썼는지는 교수자만 알 수 있습니다.',
   noAssignments: '배정된 리뷰가 없습니다.',
+  teamLocked: '발표 후 열림',
   notOpen: '리뷰 기간이 아직 시작되지 않았습니다. 시작되면 공지로 안내합니다.',
   team: (n) => `${n}팀`,
   status: { none: '미작성', draft: '임시저장', submitted: '제출 완료' },
@@ -93,6 +94,7 @@ const ko = {
   errors: {
     'pr:auth': '권한이 없습니다. 다시 로그인해 주세요.',
     'pr:closed': '기간이 끝나 저장할 수 없습니다.',
+    'pr:team_closed': '이 팀의 리뷰는 발표가 끝난 뒤에 쓸 수 있습니다.',
     'pr:scores': '모든 항목의 점수를 선택해 주세요.',
     'pr:length': (s) => `강점과 약점을 각각 ${s.min_items}가지 이상, 한 가지당 ${s.item_min}자 이상 ${s.item_max}자 이내로 적어 주세요.`,
     'pr:invalid': '입력 내용을 확인해 주세요.',
@@ -147,6 +149,7 @@ const en = {
   noDeadline: 'To be announced',
   anonymous: 'Reviews are anonymous. The team sees only a number such as "Reviewer 1". Only the instructor knows who wrote each review.',
   noAssignments: 'No reviews are assigned to you.',
+  teamLocked: 'Opens after the presentation',
   notOpen: 'The review period has not started yet. You will be told when it opens.',
   team: (n) => `Team ${n}`,
   status: { none: 'Not started', draft: 'Draft', submitted: 'Submitted' },
@@ -197,6 +200,7 @@ const en = {
   errors: {
     'pr:auth': 'You do not have access. Sign in again.',
     'pr:closed': 'The period has ended, so this could not be saved.',
+    'pr:team_closed': 'You can review this team after it has presented.',
     'pr:scores': 'Choose a score for every criterion.',
     'pr:length': (s) => `Write at least ${s.min_items} strength${s.min_items === 1 ? '' : 's'} and ${s.min_items} weakness${s.min_items === 1 ? '' : 'es'}, each between ${s.item_min} and ${s.item_max} characters.`,
     'pr:invalid': 'Check what you entered.',

@@ -202,8 +202,8 @@ function dashboardView(el) {
     ${rows.length ? '' : `<p class="card">${esc(t.noAssignments)}</p>`}
     <ul class="list">${rows.map((r) => `<li class="item">
       <span class="item-no">${esc(t.team(r.team_no))}</span><span class="item-title">${esc(r.title)}</span>
-      <span class="badge ${r.status}">${esc(t.status[r.status])}</span>
-      <a class="btn ${r.status === 'submitted' ? 'ghost' : ''}" href="#/review/${esc(r.id)}">${esc(r.status === 'none' ? t.write : r.status === 'draft' ? t.continue : t.view)}</a>
+      ${r.locked && r.status === 'none' ? `<span class="badge">${esc(t.teamLocked)}</span>` : `<span class="badge ${r.status}">${esc(t.status[r.status])}</span>
+      <a class="btn ${r.status === 'submitted' ? 'ghost' : ''}" href="#/review/${esc(r.id)}">${esc(r.status === 'none' ? t.write : r.status === 'draft' ? t.continue : t.view)}</a>`}
     </li>`).join('')}</ul>`;
 }
 
@@ -242,7 +242,8 @@ function reviewView(el, id) {
   const a = data.assignments.find((x) => x.id === id);
   if (!a) { el.innerHTML = `<p class="card">${esc(t.notFound)}</p>`; return; }
   const s = data.settings;
-  const closed = s.review_closed;
+  // A team that has not presented yet can be read but not written to.
+  const closed = s.review_closed || a.locked;
   const pad = (items) => [...items, ...Array(Math.max(0, s.min_items - items.length)).fill('')];
   const kept = a.kept; // what was on screen when this page was last redrawn in place
   delete a.kept;

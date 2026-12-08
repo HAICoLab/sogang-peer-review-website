@@ -105,11 +105,13 @@ function overview(el) {
         <span><button class="link" data-export="teams">팀 점수 CSV</button> · <button class="link" data-export="reviews">리뷰 전체 CSV</button></span></div>
       <p class="small">동료 점수 = 유효 리뷰별 항목 평균에서 최고·최저 하나씩 제외한 평균. 점수순 정렬.</p>
       <div class="scroll"><table><thead><tr><th>순위</th><th>팀</th><th>프로젝트</th><th class="num">인원</th><th class="num">제출</th><th class="num">유효</th>
-        <th class="num">동료 점수</th>${crit.map((c) => `<th class="num">${esc(c.ko.name)}</th>`).join('')}<th class="num">반박</th></tr></thead>
+        <th class="num">동료 점수</th>${crit.map((c) => `<th class="num">${esc(c.ko.name)}</th>`).join('')}<th class="num">반박</th><th>리뷰 작성</th></tr></thead>
         <tbody>${teams.map((x, i) => `<tr><td>${x.peer === null ? '–' : i + 1}</td>
           <td style="white-space:nowrap"><a href="#/admin/team/${x.team_no}">${x.team_no}팀</a></td><td>${esc(x.title)}</td>
           <td class="num">${x.members.length}</td><td class="num">${x.submitted}/${x.assigned}</td><td class="num">${x.valid}</td>
-          <td class="num"><b>${fmt(x.peer)}</b></td>${x.means.map((m) => `<td class="num">${fmt(m)}</td>`).join('')}<td class="num">${x.rebuttals}</td></tr>`).join('')}</tbody></table></div>
+          <td class="num"><b>${fmt(x.peer)}</b></td>${x.means.map((m) => `<td class="num">${fmt(m)}</td>`).join('')}<td class="num">${x.rebuttals}</td>
+          <td style="white-space:nowrap">${x.open !== false ? '열림' : '<b>닫힘</b>'} · <button class="link" data-team-open="${x.team_no}" data-next="${x.open !== false ? '' : '1'}">${x.open !== false ? '닫기' : '열기'}</button></td></tr>`).join('')}</tbody></table></div>
+      <p class="small" id="team-open-state">수업 발표가 있는 과목은 발표가 끝난 팀만 열어 두면, 학생은 열린 팀의 리뷰만 쓸 수 있습니다. 위 설정의 "리뷰 시작"이 켜져 있어야 합니다. <button class="link" data-team-open="all" data-next="1">모든 팀 열기</button> · <button class="link" data-team-open="all" data-next="">모든 팀 닫기</button> <span class="state" role="status"></span></p>
     </section>
 
     <section class="card"><div class="review-head"><h2 style="margin:0">학생별 리뷰 현황</h2><button class="link" data-export="students">학생 현황 CSV</button></div>
@@ -203,6 +205,16 @@ function overview(el) {
     } catch (err) { note.className = 'state err'; note.textContent = errorText(t, err, settings); }
   };
 
+  el.querySelectorAll('[data-team-open]').forEach((b) => {
+    b.onclick = async () => {
+      const all = b.dataset.teamOpen === 'all', open = b.dataset.next === '1';
+      try {
+        await api.action('team_open', all ? { all: true, open } : { team_no: Number(b.dataset.teamOpen), open });
+        flash = { selector: '#team-open-state .state', text: `${all ? '모든 팀' : `${b.dataset.teamOpen}팀`}의 리뷰 작성을 ${open ? '열었습니다' : '닫았습니다'}` };
+        await refresh();
+      } catch (err) { const note = el.querySelector('#team-open-state .state'); note.className = 'state err'; note.textContent = errorText(t, err, settings); }
+    };
+  });
   el.querySelectorAll('[data-export]').forEach((b) => { b.onclick = () => exportCsv(b.dataset.export); });
   showFlash(el);
 }

@@ -38,6 +38,9 @@ create table if not exists {{schema}}.pr_team_members (
 alter table {{schema}}.pr_team_members add column if not exists name text;
 -- Link to the team's code repository, for courses that ask for one.
 alter table {{schema}}.pr_teams add column if not exists code_url text;
+-- A course with presentations in class opens each team for review after it has presented.
+-- Elsewhere every team stays open and the course-wide switch alone decides.
+alter table {{schema}}.pr_teams add column if not exists open boolean not null default true;
 -- Reviewers are keyed by student number, so a student who has not registered yet can
 -- still be assigned and will see the reviews after enrolling.
 create table if not exists {{schema}}.pr_assignments (
@@ -122,7 +125,7 @@ begin
       'item_min', s.item_min, 'item_max', s.item_max),
     'assignments', coalesce((select jsonb_agg(jsonb_build_object(
         'id', a.id, 'team_no', t.team_no, 'title', t.title,
-        'youtube_url', t.youtube_url, 'report_url', t.report_url, 'slides_url', t.slides_url, 'code_url', t.code_url,
+        'youtube_url', t.youtube_url, 'report_url', t.report_url, 'slides_url', t.slides_url, 'code_url', t.code_url, 'locked', not t.open,
         'status', coalesce(r.status, 'none'), 'scores', coalesce(r.scores, '[]'::jsonb),
         'strengths', coalesce(r.strengths, '[]'::jsonb), 'weaknesses', coalesce(r.weaknesses, '[]'::jsonb)
       ) order by t.team_no)
@@ -197,6 +200,7 @@ begin
       where id::text = payload->>'assignment_id' and reviewer = me.student_number;
     if a.id is null then raise exception 'pr:auth'; end if;
     if not s.open or (s.review_deadline is not null and now() > s.review_deadline) then raise exception 'pr:closed'; end if;
+    if not (select t.open from {{schema}}.pr_teams t where t.team_no = a.team_no) then raise exception 'pr:team_closed'; end if;
     submit := coalesce((payload->>'submit')::boolean, false);
     select status into current_status from {{schema}}.pr_reviews where assignment_id = a.id;
     -- A submitted review is only ever replaced by another complete one.
@@ -280,6 +284,14 @@ begin
       rebuttal_deadline = (payload->>'rebuttal_deadline')::timestamptz,
       released = coalesce((payload->>'released')::boolean, false)
       where id;
+    return jsonb_build_object('ok', true);
+
+  elsif action = 'team_open' then
+    -- Opens or closes one team for review, or every team when "all" is set.
+    if (payload->>'open') is null then raise exception 'pr:invalid'; end if;
+    update {{schema}}.pr_teams set open = (payload->>'open')::boolean
+      where coalesce((payload->>'all')::boolean, false) or team_no::text = payload->>'team_no';
+    if not found then raise exception 'pr:invalid'; end if;
     return jsonb_build_object('ok', true);
 
   elsif action = 'grade' then

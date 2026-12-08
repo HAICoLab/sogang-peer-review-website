@@ -73,6 +73,22 @@ test('a student without a team and one not yet registered are both assigned', as
   assert.equal((await read(prof)).admin.reviews.filter((r) => r.reviewer === '20269999').length, 5);
 });
 
+test('a team closed for review cannot be reviewed until the instructor opens it', async () => {
+  const s = await uid('20260001');
+  const [a] = (await read(s)).assignments;
+  await assert.rejects(act(s, 'team_open', { team_no: a.team_no, open: false }), /pr:auth/);
+  await act(prof, 'team_open', { team_no: a.team_no, open: false });
+  const now = (await read(s)).assignments;
+  assert.equal(now.find((x) => x.id === a.id).locked, true);
+  assert.equal(now.filter((x) => x.locked).length, 1, 'only that team is closed');
+  await assert.rejects(act(s, 'save_review', { assignment_id: a.id, submit: false, ...good }), /pr:team_closed/);
+  await act(prof, 'team_open', { all: true, open: false });
+  assert.equal((await read(s)).assignments.every((x) => x.locked), true);
+  await act(prof, 'team_open', { all: true, open: true });
+  assert.equal((await read(s)).assignments.some((x) => x.locked), false);
+  assert.equal((await act(s, 'save_review', { assignment_id: a.id, submit: false, ...good })).status, 'draft');
+});
+
 test('drafts save freely, submission enforces the rules', async () => {
   const s = await uid('20260001');
   const [a] = (await read(s)).assignments;
