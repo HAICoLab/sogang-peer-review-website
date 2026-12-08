@@ -11,7 +11,12 @@ const fmt = (n, digits = 2) => (n === null || n === undefined || Number.isNaN(n)
 // their team. Everything shown here comes from the roster file the instructor loads, kept
 // in this browser.
 const namesKey = () => `pr-names-${state.config.prefix}`;
-const names = () => JSON.parse(localStorage.getItem(namesKey()) ?? '{}');
+// Names come from the server for students on a team; names from a roster file loaded in this
+// browser fill in the rest (students without a team).
+const names = () => ({
+  ...JSON.parse(localStorage.getItem(namesKey()) ?? '{}'),
+  ...Object.fromEntries((state.data?.admin?.roster ?? []).filter((r) => r.name).map((r) => [r.student_number, r.name])),
+});
 const who = (sn) => (names()[sn] ? `${names()[sn]} (${sn})` : sn);
 
 function teamRows() {

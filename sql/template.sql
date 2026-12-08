@@ -162,7 +162,7 @@ begin
       'roster', coalesce((select jsonb_agg(jsonb_build_object(
           'student_number', r.student_number, 'registered', r.claimed_by is not null,
           'email', (select u.email from auth.users u where u.id = r.claimed_by),
-          'team_no', m.team_no) order by r.student_number)
+          'team_no', m.team_no, 'name', m.name) order by r.student_number)
         from {{schema}}.roster r left join {{schema}}.pr_team_members m on m.student_number = r.student_number
         where r.role = 'student'), '[]'::jsonb),
       'reviews', coalesce((select jsonb_agg(jsonb_build_object(

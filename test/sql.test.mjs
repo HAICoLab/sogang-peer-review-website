@@ -141,6 +141,12 @@ test('deadlines close reviews and rebuttals', async () => {
   assert.equal((await read(s)).settings.review_closed, true);
 });
 
+test('the instructor sees each team member with their name', async () => {
+  const roster = (await read(prof)).admin.roster;
+  const onTeam = roster.filter((r) => r.team_no != null);
+  assert.ok(onTeam.length > 0 && onTeam.every((r) => typeof r.name === 'string' && r.name.length > 0));
+});
+
 test('materials accept only web links, and setup will not silently wipe reviews', async () => {
   await assert.rejects(act(prof, 'materials', { rows: [{ team_no: 1, youtube_url: 'javascript:alert(1)' }] }), /pr:invalid/);
   await act(prof, 'materials', { rows: [{ team_no: 1, youtube_url: 'https://youtu.be/abcdefghijk', report_url: null, slides_url: null }] });
