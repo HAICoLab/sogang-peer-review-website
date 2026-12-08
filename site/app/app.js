@@ -109,8 +109,10 @@ function route() {
   if (state.api.recovery()) return newPasswordView(el);
   if (!data) return;
   if (data.enrollment_required) {
-    el.innerHTML = `<div class="card narrow"><h1>${esc(t.enrollTitle)}</h1><p class="sub">${esc(t.enrollBody)}</p>
-      <a class="btn" href="${esc(state.config.teamBuildingUrl)}">${esc(t.enrollLink)}</a></div>`;
+    el.innerHTML = `<div class="card narrow"><h1>${esc(t.enrollTitle)}</h1><p class="sub">${esc(t.enrollBody(state.email, state.config.courseCode))}</p>
+      <div class="actions"><button class="btn" type="button" id="other-account">${esc(t.enrollOther)}</button>
+      <a class="link" href="${esc(state.config.teamBuildingUrl)}">${esc(t.enrollLink)}</a></div></div>`;
+    el.querySelector('#other-account').onclick = async () => { await state.api.signOut(); location.hash = '#/'; await refresh(); };
     return;
   }
   const path = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
