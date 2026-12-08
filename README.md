@@ -28,7 +28,7 @@
 1. Supabase SQL Editor에서 `sql/<수업>.sql`을 한 번 실행합니다. 다시 실행해도 데이터는 유지됩니다.
 2. 사이트에 교수자 계정으로 로그인해 관리자 화면에서
    1. 명단 CSV를 불러와 배정을 확인하고 저장합니다.
-   2. 평가 자료 CSV(`team_no, youtube_url, report_url, slides_url`)를 불러옵니다.
+   2. 평가 자료 CSV(`team_no, youtube_url, report_url, slides_url, code_url`)를 불러옵니다.
    3. 마감 일시를 정하고 "리뷰 시작"을 켭니다.
 3. 리뷰 마감 뒤 무효 리뷰를 정리하고 "반박 시작"을 켜면 각 팀이 받은 리뷰를 봅니다.
 

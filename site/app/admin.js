@@ -64,7 +64,7 @@ function overview(el) {
   const students = studentRows();
   const total = admin.reviews.length, done = admin.reviews.filter((r) => r.status === 'submitted').length;
   const written = admin.reviews.some((r) => r.status !== 'none');
-  const withMaterials = admin.teams.filter((x) => x.youtube_url || x.report_url || x.slides_url).length;
+  const withMaterials = admin.teams.filter((x) => x.youtube_url || x.report_url || x.slides_url || x.code_url).length;
   const crit = config.criteria.slice(0, settings.criteria);
 
   el.innerHTML = `<h1>관리자</h1><p class="sub">제출 ${done} / ${total} · 리뷰어가 누구인지는 이 화면에서만 보입니다.</p>
@@ -81,7 +81,7 @@ function overview(el) {
 
     <details class="card" id="materials">
       <summary>2. 평가 자료 <span class="small">· ${withMaterials} / ${admin.teams.length}팀 등록됨</span></summary>
-      <p class="small">열: <code>team_no</code>, <code>youtube_url</code>, <code>report_url</code>, <code>slides_url</code>. 파일에 있는 팀의 세 링크를 파일 내용으로 바꿉니다. 영상은 YouTube와 Google Drive 링크를 받고, 여러 개로 나뉜 영상은 <code>youtube_url</code> 칸에 공백으로 구분해 넣습니다.</p>
+      <p class="small">열: <code>team_no</code>, <code>youtube_url</code>, <code>report_url</code>, <code>slides_url</code>, <code>code_url</code>(GitHub 저장소, 없으면 비워 둠). 파일에 있는 팀의 링크를 파일 내용으로 바꿉니다. 영상은 YouTube와 Google Drive 링크를 받고, 여러 개로 나뉜 영상은 <code>youtube_url</code> 칸에 공백으로 구분해 넣습니다.</p>
       <div class="row"><div><input id="materials-file" type="file" accept=".csv,text/csv" aria-label="평가 자료 CSV"></div></div>
       <p class="state" id="materials-state" role="status"></p>
     </details>
@@ -175,7 +175,7 @@ function overview(el) {
   el.querySelector('#materials-file').onchange = async (e) => {
     const note = el.querySelector('#materials-state');
     const rows = parseCsv(await e.target.files[0].text())
-      .map((r) => ({ team_no: Number(r.team_no), youtube_url: r.youtube_url || null, report_url: r.report_url || null, slides_url: r.slides_url || null }))
+      .map((r) => ({ team_no: Number(r.team_no), youtube_url: r.youtube_url || null, report_url: r.report_url || null, slides_url: r.slides_url || null, code_url: r.code_url || null }))
       .filter((r) => admin.teams.some((x) => x.team_no === r.team_no));
     try {
       await api.action('materials', { rows });

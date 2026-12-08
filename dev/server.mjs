@@ -50,7 +50,7 @@ if (process.argv.includes('--ready')) {
   await act('settings', { open: true, review_deadline: '2026-12-10T14:59:00Z', rebuttal_deadline: '2026-12-12T14:59:00Z', released: false });
   const materialsPath = arg('--materials', null); // team_no,youtube_url,report_url,slides_url
   if (materialsPath) {
-    const items = parseCsv(readFileSync(materialsPath, 'utf8')).map((r) => ({ team_no: Number(r.team_no), youtube_url: r.youtube_url || null, report_url: r.report_url || null, slides_url: r.slides_url || null }));
+    const items = parseCsv(readFileSync(materialsPath, 'utf8')).map((r) => ({ team_no: Number(r.team_no), youtube_url: r.youtube_url || null, report_url: r.report_url || null, slides_url: r.slides_url || null, code_url: r.code_url || null }));
     await act('materials', { rows: items });
   }
   console.log(`Ready: ${teams.size} teams, ${assignments.length} reviews assigned, review open.`);

@@ -145,6 +145,9 @@ test('materials accept only web links, and setup will not silently wipe reviews'
   await assert.rejects(act(prof, 'materials', { rows: [{ team_no: 1, youtube_url: 'javascript:alert(1)' }] }), /pr:invalid/);
   await act(prof, 'materials', { rows: [{ team_no: 1, youtube_url: 'https://youtu.be/abcdefghijk', report_url: null, slides_url: null }] });
   assert.equal((await read(prof)).admin.teams[0].youtube_url, 'https://youtu.be/abcdefghijk');
+  await assert.rejects(act(prof, 'materials', { rows: [{ team_no: 1, code_url: 'ftp://example.com/repo' }] }), /pr:invalid/);
+  await act(prof, 'materials', { rows: [{ team_no: 1, youtube_url: 'https://youtu.be/abcdefghijk', code_url: 'https://github.com/example/repo' }] });
+  assert.equal((await read(prof)).admin.teams[0].code_url, 'https://github.com/example/repo');
   await assert.rejects(act(prof, 'setup', { teams: [...teams.values()], assignments: plan }), /pr:has_reviews/);
   await act(prof, 'setup', { teams: [...teams.values()], assignments: plan, reset: true });
   assert.equal((await read(prof)).admin.reviews.every((r) => r.status === 'none'), true);

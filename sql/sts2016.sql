@@ -36,6 +36,8 @@ create table if not exists team_private.pr_team_members (
 );
 -- A member's name, shown to that member's own team and to nobody else.
 alter table team_private.pr_team_members add column if not exists name text;
+-- Link to the team's code repository, for courses that ask for one.
+alter table team_private.pr_teams add column if not exists code_url text;
 -- Reviewers are keyed by student number, so a student who has not registered yet can
 -- still be assigned and will see the reviews after enrolling.
 create table if not exists team_private.pr_assignments (
@@ -120,7 +122,7 @@ begin
       'item_min', s.item_min, 'item_max', s.item_max),
     'assignments', coalesce((select jsonb_agg(jsonb_build_object(
         'id', a.id, 'team_no', t.team_no, 'title', t.title,
-        'youtube_url', t.youtube_url, 'report_url', t.report_url, 'slides_url', t.slides_url,
+        'youtube_url', t.youtube_url, 'report_url', t.report_url, 'slides_url', t.slides_url, 'code_url', t.code_url,
         'status', coalesce(r.status, 'none'), 'scores', coalesce(r.scores, '[]'::jsonb),
         'strengths', coalesce(r.strengths, '[]'::jsonb), 'weaknesses', coalesce(r.weaknesses, '[]'::jsonb)
       ) order by t.team_no)
@@ -262,11 +264,11 @@ begin
 
   elsif action = 'materials' then
     for item in select * from jsonb_array_elements(payload->'rows') loop
-      if exists (select 1 from (values (item->>'youtube_url'), (item->>'report_url'), (item->>'slides_url')) v(u)
+      if exists (select 1 from (values (item->>'youtube_url'), (item->>'report_url'), (item->>'slides_url'), (item->>'code_url')) v(u)
                  where u is not null and u !~* '^https?://') then
         raise exception 'pr:invalid';
       end if;
-      update team_private.pr_teams set youtube_url = item->>'youtube_url', report_url = item->>'report_url', slides_url = item->>'slides_url'
+      update team_private.pr_teams set youtube_url = item->>'youtube_url', report_url = item->>'report_url', slides_url = item->>'slides_url', code_url = item->>'code_url'
         where team_no = (item->>'team_no')::integer;
     end loop;
     return jsonb_build_object('ok', true);

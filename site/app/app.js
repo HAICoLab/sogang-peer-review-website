@@ -229,7 +229,7 @@ export function materialsHtml(team) {
   const videoLabel = (i) => (videos.length > 1 ? `${t.video} ${i + 1}` : t.video);
   const players = videos.map((u, i) => [embedSrc(u), videoLabel(i)]).filter(([src]) => src)
     .map(([src, label]) => `${partHeading(label, videos.length)}<div class="video"><iframe src="${esc(src)}" title="${esc(label)}" allow="autoplay; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>`);
-  const links = [...videos.map((u, i) => [u, videoLabel(i)]), [team.report_url, t.report], [team.slides_url, t.slides]]
+  const links = [...videos.map((u, i) => [u, videoLabel(i)]), [team.report_url, t.report], [team.slides_url, t.slides], [team.code_url, t.code]]
     .filter(([u]) => safeUrl(u))
     .map(([u, label]) => `<a class="btn ghost" href="${esc(u)}" target="_blank" rel="noreferrer">${esc(label)} ↗</a>`);
   return `<div class="card"><h2>${esc(t.materials)}</h2>
