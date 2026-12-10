@@ -114,3 +114,6 @@ details.card[open] > summary { margin-bottom: 12px; }
 #demo-bar { margin-top: 16px; }
 #demo-bar .notice { margin-bottom: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; }
 .demo-actions { margin-left: auto; display: flex; gap: 14px; }
+#member-evals details { border-top: 1px solid var(--line); padding: 10px 0; }
+#member-evals details > summary { cursor: pointer; }
+#member-evals details[open] > summary { margin-bottom: 10px; }

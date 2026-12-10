@@ -73,7 +73,21 @@ create table if not exists {{schema}}.pr_rebuttals (
   primary key (team_no, pos)
 );
 
+-- Teammates rate one another's contribution, and their own. What a student gave is shown
+-- back to that student only; what a student received is read by the instructor alone.
+alter table {{schema}}.pr_settings add column if not exists member_open boolean not null default false;
+alter table {{schema}}.pr_settings add column if not exists member_deadline timestamptz;
+create table if not exists {{schema}}.pr_member_evals (
+  rater text not null references {{schema}}.roster(student_number),
+  ratee text not null references {{schema}}.roster(student_number),
+  score integer not null check (score between 1 and 5),
+  comment text not null default '' check (length(comment) <= 1000),
+  updated_at timestamptz not null default now(),
+  primary key (rater, ratee)
+);
+
 alter table {{schema}}.pr_settings enable row level security;
+alter table {{schema}}.pr_member_evals enable row level security;
 alter table {{schema}}.pr_teams enable row level security;
 alter table {{schema}}.pr_team_members enable row level security;
 alter table {{schema}}.pr_assignments enable row level security;
@@ -122,7 +136,8 @@ begin
       'review_closed', s.review_deadline is not null and now() > s.review_deadline,
       'rebuttal_closed', s.rebuttal_deadline is not null and now() > s.rebuttal_deadline,
       'criteria', s.criteria, 'min_items', s.min_items, 'max_items', s.max_items,
-      'item_min', s.item_min, 'item_max', s.item_max),
+      'item_min', s.item_min, 'item_max', s.item_max,
+      'member_open', s.member_open, 'member_deadline', s.member_deadline),
     'assignments', coalesce((select jsonb_agg(jsonb_build_object(
         'id', a.id, 'team_no', t.team_no, 'title', t.title,
         'youtube_url', t.youtube_url, 'report_url', t.report_url, 'slides_url', t.slides_url, 'code_url', t.code_url, 'locked', not t.open,
@@ -140,6 +155,21 @@ begin
       'team_no', my_team,
       'title', (select title from {{schema}}.pr_teams where team_no = my_team),
       'members', (select jsonb_agg(m.name order by m.name) from {{schema}}.pr_team_members m where m.team_no = my_team)));
+  end if;
+
+  -- Teammate evaluation, for teams of two or more: the members to rate (by a position in
+  -- the team, never a student number) and what this student has given so far.
+  if my_team is not null and s.member_open
+     and (select count(*) from {{schema}}.pr_team_members where team_no = my_team) > 1 then
+    result := result || jsonb_build_object('member_eval', jsonb_build_object(
+      'deadline', s.member_deadline,
+      'closed', s.member_deadline is not null and now() > s.member_deadline,
+      'members', (select jsonb_agg(jsonb_build_object(
+          'key', x.k, 'name', x.name, 'self', x.student_number = me.student_number,
+          'score', e.score, 'comment', coalesce(e.comment, '')) order by x.k)
+        from (select m.student_number, m.name, row_number() over (order by m.student_number) as k
+              from {{schema}}.pr_team_members m where m.team_no = my_team) x
+        left join {{schema}}.pr_member_evals e on e.rater = me.student_number and e.ratee = x.student_number)));
   end if;
 
   -- What a team sees about its reviewers is the reviewer number and nothing else:
@@ -177,7 +207,11 @@ begin
         ) order by a.team_no, a.reviewer_no)
         from {{schema}}.pr_assignments a left join {{schema}}.pr_reviews r on r.assignment_id = a.id), '[]'::jsonb),
       'rebuttals', coalesce((select jsonb_agg(to_jsonb(b) order by b.team_no, b.pos)
-        from {{schema}}.pr_rebuttals b where btrim(b.body) <> ''), '[]'::jsonb)));
+        from {{schema}}.pr_rebuttals b where btrim(b.body) <> ''), '[]'::jsonb),
+      'member_evals', coalesce((select jsonb_agg(jsonb_build_object(
+          'rater', e.rater, 'ratee', e.ratee, 'score', e.score, 'comment', e.comment, 'updated_at', e.updated_at)
+          order by e.rater, e.ratee)
+        from {{schema}}.pr_member_evals e), '[]'::jsonb)));
   end if;
   return result;
 end $$;
@@ -238,17 +272,45 @@ begin
       on conflict (team_no, pos) do update set reviewer_no = excluded.reviewer_no, body = excluded.body, updated_at = now();
     end loop;
     return jsonb_build_object('ok', true);
+
+  elsif action = 'save_member_eval' then
+    select team_no into my_team from {{schema}}.pr_team_members where student_number = me.student_number;
+    if my_team is null or not s.member_open
+       or (select count(*) from {{schema}}.pr_team_members where team_no = my_team) < 2 then raise exception 'pr:auth'; end if;
+    if s.member_deadline is not null and now() > s.member_deadline then raise exception 'pr:closed'; end if;
+    if jsonb_typeof(payload->'items') is distinct from 'array' then raise exception 'pr:invalid'; end if;
+    if exists (select 1 from jsonb_array_elements(payload->'items') i where length(coalesce(i->>'comment', '')) > 1000) then
+      raise exception 'pr:invalid';
+    end if;
+    -- One score from 1 to 5 for every member of the team, the student included.
+    if exists (select 1 from jsonb_array_elements(payload->'items') i where coalesce(i->>'score', '') !~ '^[1-5]$')
+       or (select count(*) from jsonb_array_elements(payload->'items')) <> (select count(*) from {{schema}}.pr_team_members where team_no = my_team)
+       or exists (select 1 from (select m.student_number, row_number() over (order by m.student_number) as k
+                                 from {{schema}}.pr_team_members m where m.team_no = my_team) x
+                  where not exists (select 1 from jsonb_array_elements(payload->'items') i where i->>'key' = x.k::text)) then
+      raise exception 'pr:member_scores';
+    end if;
+    insert into {{schema}}.pr_member_evals (rater, ratee, score, comment)
+      select me.student_number, x.student_number, (i->>'score')::integer, btrim(coalesce(i->>'comment', ''))
+      from jsonb_array_elements(payload->'items') i
+      join (select m.student_number, row_number() over (order by m.student_number) as k
+            from {{schema}}.pr_team_members m where m.team_no = my_team) x on x.k::text = i->>'key'
+    on conflict (rater, ratee) do update set score = excluded.score, comment = excluded.comment, updated_at = now();
+    return jsonb_build_object('ok', true);
   end if;
 
   if me.role <> 'admin' then raise exception 'pr:auth'; end if;
 
   if action = 'setup' then
-    -- Replaces teams and the review assignment. Existing reviews block this unless reset is set.
-    if exists (select 1 from {{schema}}.pr_reviews) and not coalesce((payload->>'reset')::boolean, false) then
+    -- Replaces teams and the review assignment. Existing reviews or teammate evaluations
+    -- block this unless reset is set.
+    if (exists (select 1 from {{schema}}.pr_reviews) or exists (select 1 from {{schema}}.pr_member_evals))
+       and not coalesce((payload->>'reset')::boolean, false) then
       raise exception 'pr:has_reviews';
     end if;
     -- Supabase blocks DELETE and UPDATE without WHERE on API requests (pg-safeupdate).
     delete from {{schema}}.pr_rebuttals where true;
+    delete from {{schema}}.pr_member_evals where true;
     delete from {{schema}}.pr_assignments where true;
     delete from {{schema}}.pr_team_members where true;
     delete from {{schema}}.pr_teams where team_no not in (select (t->>'team_no')::integer from jsonb_array_elements(payload->'teams') t);
@@ -282,7 +344,9 @@ begin
       open = coalesce((payload->>'open')::boolean, false),
       review_deadline = (payload->>'review_deadline')::timestamptz,
       rebuttal_deadline = (payload->>'rebuttal_deadline')::timestamptz,
-      released = coalesce((payload->>'released')::boolean, false)
+      released = coalesce((payload->>'released')::boolean, false),
+      member_open = coalesce((payload->>'member_open')::boolean, false),
+      member_deadline = (payload->>'member_deadline')::timestamptz
       where id;
     return jsonb_build_object('ok', true);
 

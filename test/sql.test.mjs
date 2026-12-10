@@ -57,6 +57,51 @@ test('a student sees the names of their own team and of no other', async () => {
   assert.ok(!JSON.stringify(other).includes('Name '));
 });
 
+test('teammates rate each other, and only the instructor reads what was given', async () => {
+  const [, team] = [...teams.entries()].find(([, x]) => x.members.length === 3);
+  const [a, b, c] = await Promise.all(team.members.map(uid));
+  const solo = await uid([...teams.values()].find((x) => x.members.length === 1).members[0]);
+  assert.equal((await read(a)).member_eval, undefined, 'hidden until the instructor opens it');
+  await assert.rejects(act(a, 'save_member_eval', { items: [] }), /pr:auth/);
+  await settings({ open: false, member_open: true });
+  assert.equal((await read(solo)).member_eval, undefined, 'a team of one has nobody to rate');
+  await assert.rejects(act(solo, 'save_member_eval', { items: [{ key: 1, score: 5 }] }), /pr:auth/);
+
+  const form = (await read(a)).member_eval;
+  assert.equal(form.members.length, 3);
+  assert.equal(form.members.filter((m) => m.self).length, 1);
+  assert.ok(form.members.every((m) => m.name.startsWith('Name ') && m.score === null));
+  assert.deepEqual(form.members.map((m) => Object.keys(m).sort()), Array(3).fill(['comment', 'key', 'name', 'score', 'self']), 'a teammate is a name and a position, not a student number');
+  const items = (scores) => form.members.map((m, i) => ({ key: m.key, score: scores[i], comment: `note ${scores[i]}` }));
+  await assert.rejects(act(a, 'save_member_eval', { items: items([5, 4, 3]).slice(0, 2) }), /pr:member_scores/);
+  await assert.rejects(act(a, 'save_member_eval', { items: items([5, 4, 6]) }), /pr:member_scores/);
+  await assert.rejects(act(a, 'save_member_eval', { items: items([5, 4, null]) }), /pr:member_scores/);
+  await assert.rejects(act(a, 'save_member_eval', { items: [...items([5, 4, 3]).slice(0, 2), { key: 99, score: 3 }] }), /pr:member_scores/);
+  await assert.rejects(act(a, 'save_member_eval', { items: items([5, 4, 3]).map((x) => ({ ...x, comment: 'x'.repeat(1001) })) }), /pr:invalid/);
+  await act(a, 'save_member_eval', { items: items([5, 4, 1]) });
+  await act(a, 'save_member_eval', { items: items([5, 4, 2]) }); // saving again replaces
+  assert.deepEqual((await read(a)).member_eval.members.map((m) => m.score), [5, 4, 2]);
+
+  // Nobody but the rater and the instructor can tell what was given.
+  for (const other of [b, c, solo]) {
+    const seen = await read(other);
+    assert.ok(!JSON.stringify(seen).includes('note '), 'a comment reached another student');
+    assert.ok((seen.member_eval?.members ?? []).every((m) => m.score === null));
+    assert.equal(seen.admin, undefined);
+  }
+  const all = (await read(prof)).admin.member_evals;
+  assert.equal(all.length, 3);
+  assert.deepEqual(all.map((e) => [e.rater, e.ratee, e.score, e.comment]), [...team.members].sort().map((sn, i) => [team.members[0], sn, [5, 4, 2][i], `note ${[5, 4, 2][i]}`]));
+
+  await settings({ open: false, member_open: true, member_deadline: '2020-01-01T00:00:00Z' });
+  assert.equal((await read(b)).member_eval.closed, true);
+  await assert.rejects(act(b, 'save_member_eval', { items: items([3, 3, 3]) }), /pr:closed/);
+  await act(prof, 'setup', { teams: [...teams.values()], assignments: plan, reset: true,
+    names: Object.fromEntries(rows.filter((r) => Number(r['팀 번호'])).map((r) => [r['학번'], `Name ${r['학번']}`])) });
+  assert.equal((await read(prof)).admin.member_evals.length, 0, 'a new team setup clears the evaluations');
+  await settings({ open: false });
+});
+
 test('assignments stay hidden until the instructor opens the review', async () => {
   const s = await uid('20260001');
   assert.equal((await read(s)).assignments.length, 0);

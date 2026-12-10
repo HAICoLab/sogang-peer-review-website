@@ -46,6 +46,49 @@ function studentRows() {
   });
 }
 
+// Teammate evaluation, per team of two or more. A member is marked for a look when
+// teammates rated them low, or when their own rating is far above what teammates gave.
+function memberTeams() {
+  const { admin } = state.data;
+  const evals = admin.member_evals ?? [];
+  return admin.teams.filter((t) => t.members.length > 1).map((t) => {
+    const inTeam = evals.filter((e) => t.members.includes(e.rater) && t.members.includes(e.ratee));
+    const members = t.members.map((sn) => {
+      const given = inTeam.filter((e) => e.rater === sn);
+      const fromOthers = inTeam.filter((e) => e.ratee === sn && e.rater !== sn).map((e) => e.score);
+      const self = inTeam.find((e) => e.rater === sn && e.ratee === sn)?.score ?? null;
+      const mean = fromOthers.length ? fromOthers.reduce((a, b) => a + b, 0) / fromOthers.length : null;
+      const flags = [];
+      if (mean !== null && mean <= 3) flags.push('받은 평균 3점 이하');
+      else if (fromOthers.some((v) => v <= 2)) flags.push('2점 이하를 받음');
+      if (mean !== null && self !== null && self - mean >= 1.5) flags.push('자기 평가가 팀원 평가보다 1.5점 이상 높음');
+      return { sn, submitted: given.length >= t.members.length, self, mean, flags };
+    });
+    return { ...t, evals: inTeam, people: members, flagged: members.some((m) => m.flags.length) };
+  }).sort((a, b) => Number(b.flagged) - Number(a.flagged) || a.team_no - b.team_no);
+}
+
+function memberSectionHtml() {
+  const teams = memberTeams();
+  if (!teams.length) return '';
+  const people = teams.flatMap((t) => t.people);
+  const cell = (t, rater, ratee) => {
+    const e = t.evals.find((x) => x.rater === rater && x.ratee === ratee);
+    return `<td class="num"${rater === ratee ? ' style="color:var(--muted)"' : ''}>${e ? (e.score <= 2 && rater !== ratee ? `<b>${e.score}</b>` : e.score) : '–'}</td>`;
+  };
+  return `<section class="card" id="member-evals"><div class="review-head"><h2 style="margin:0">팀원 평가</h2><button class="link" data-export="members">팀원 평가 CSV</button></div>
+    <p class="small">2인 이상 팀 ${teams.length}개 · 제출 ${people.filter((p) => p.submitted).length} / ${people.length}명 · 확인이 필요한 팀 ${teams.filter((t) => t.flagged).length}개. 이 내용은 이 화면에서만 보이고 학생에게는 어떤 형태로도 공개되지 않습니다.<br>
+      표는 가로줄이 평가한 학생, 세로줄이 평가받은 학생입니다. 흐린 칸은 자기 평가입니다. "확인 필요"는 팀원에게 받은 평균이 3점 이하이거나, 2점 이하를 받았거나, 자기 평가가 팀원 평가보다 1.5점 이상 높은 경우입니다.</p>
+    ${teams.map((t) => `<details ${t.flagged ? 'open' : ''}><summary><b>${t.team_no}팀</b> ${esc(t.title)} <span class="small">· 제출 ${t.people.filter((p) => p.submitted).length}/${t.people.length}</span>
+        ${t.flagged ? '<span class="badge bad">확인 필요</span>' : ''}</summary>
+      <div class="scroll"><table><thead><tr><th>평가한 학생 ↓ / 받은 학생 →</th>${t.people.map((p) => `<th class="num">${esc(names()[p.sn] ?? p.sn)}</th>`).join('')}<th>제출</th></tr></thead>
+        <tbody>${t.people.map((r) => `<tr><td>${esc(who(r.sn))}</td>${t.people.map((c) => cell(t, r.sn, c.sn)).join('')}<td>${r.submitted ? '' : '<span class="badge bad">미제출</span>'}</td></tr>`).join('')}
+          <tr><td><b>팀원에게 받은 평균</b> <span class="small">(자기 평가 제외)</span></td>${t.people.map((p) => `<td class="num"><b>${fmt(p.mean, 1)}</b></td>`).join('')}<td></td></tr></tbody></table></div>
+      ${t.people.filter((p) => p.flags.length).map((p) => `<p class="small"><span class="badge bad">확인 필요</span> ${esc(who(p.sn))}: ${esc(p.flags.join(', '))}</p>`).join('')}
+      ${t.evals.filter((e) => e.comment).map((e) => `<p class="body-label">${esc(who(e.rater))} → ${e.rater === e.ratee ? '본인' : esc(who(e.ratee))} · ${e.score}점</p><p class="body-text">${esc(e.comment)}</p>`).join('')}
+    </details>`).join('')}</section>`;
+}
+
 // Saving redraws the page, which would wipe a status line set beforehand, so the
 // confirmation is kept here and shown after the redraw.
 let flash = null;
@@ -68,7 +111,7 @@ function overview(el) {
   const teams = teamRows().sort((a, b) => (b.peer ?? -1) - (a.peer ?? -1));
   const students = studentRows();
   const total = admin.reviews.length, done = admin.reviews.filter((r) => r.status === 'submitted').length;
-  const written = admin.reviews.some((r) => r.status !== 'none');
+  const written = admin.reviews.some((r) => r.status !== 'none') || (admin.member_evals ?? []).length > 0;
   const withMaterials = admin.teams.filter((x) => x.youtube_url || x.report_url || x.slides_url || x.code_url).length;
   const crit = config.criteria.slice(0, settings.criteria);
 
@@ -98,6 +141,9 @@ function overview(el) {
         <div><label class="check"><input type="checkbox" name="open" ${settings.open ? 'checked' : ''}> 리뷰 시작 (학생에게 배정 공개)</label>
           <label class="check"><input type="checkbox" name="released" ${settings.released ? 'checked' : ''}> 반박 시작 (각 팀에 받은 리뷰 공개)</label></div>
         <div class="fit"><button class="btn" type="submit">저장</button></div></div>
+      <div class="row">
+        <div><label class="small" for="md">팀원 평가 마감 (한국 시간)</label><input id="md" type="datetime-local" name="member_deadline" value="${toKstInput(settings.member_deadline)}"></div>
+        <div><label class="check"><input type="checkbox" name="member_open" ${settings.member_open ? 'checked' : ''}> 팀원 평가 시작 (2인 이상 팀의 학생에게 "팀원 평가" 메뉴 표시)</label></div></div>
       <p class="small">무효 처리한 리뷰는 팀에 보이지 않고 점수 계산에서도 빠집니다. 공개 전에 무효 리뷰를 정리해 주세요. <span class="state" role="status"></span></p>
     </form>
 
@@ -113,6 +159,8 @@ function overview(el) {
           <td style="white-space:nowrap">${x.open !== false ? '열림' : '<b>닫힘</b>'} · <button class="link" data-team-open="${x.team_no}" data-next="${x.open !== false ? '' : '1'}">${x.open !== false ? '닫기' : '열기'}</button></td></tr>`).join('')}</tbody></table></div>
       <p class="small" id="team-open-state">수업 발표가 있는 과목은 발표가 끝난 팀만 열어 두면, 학생은 열린 팀의 리뷰만 쓸 수 있습니다. 위 설정의 "리뷰 시작"이 켜져 있어야 합니다. <button class="link" data-team-open="all" data-next="1">모든 팀 열기</button> · <button class="link" data-team-open="all" data-next="">모든 팀 닫기</button> <span class="state" role="status"></span></p>
     </section>
+
+    ${memberSectionHtml()}
 
     <section class="card"><div class="review-head"><h2 style="margin:0">학생별 리뷰 현황</h2><button class="link" data-export="students">학생 현황 CSV</button></div>
       <div class="scroll"><table><thead><tr><th>팀</th><th>학생</th><th>이메일</th><th>가입</th><th class="num">제출</th><th class="num">임시저장</th><th class="num">무효</th><th class="num">성실도 평균</th></tr></thead>
@@ -161,10 +209,10 @@ function overview(el) {
 같은 팀원 둘이 같은 팀을 리뷰: ${st.teammateOverlap}건 · 서로 맞리뷰하는 팀 쌍: ${st.mutual}쌍${
   unknown.length ? `\n⚠ 수업 명단에 없는 학번이라 제외함 (${unknown.length}): ${esc(unknown.join(', '))}` : ''}${
   missing.length ? `\n⚠ 수업 명단에는 있지만 파일에 없는 학번 (${missing.length}): ${esc(missing.join(', '))}` : ''}</div>
-      ${written ? '<p class="notice warn">이미 작성된 리뷰가 있습니다. 저장하면 <b>기존 리뷰와 반박이 모두 삭제</b>됩니다.</p>' : ''}
+      ${written ? '<p class="notice warn">이미 작성된 리뷰나 팀원 평가가 있습니다. 저장하면 <b>기존 리뷰, 반박, 팀원 평가가 모두 삭제</b>됩니다.</p>' : ''}
       <div class="actions"><button class="btn" id="setup-save" type="button">${written ? '기존 리뷰를 지우고 배정 저장' : '이 배정 저장'}</button><span class="state" role="status"></span></div>`;
     preview.querySelector('#setup-save').onclick = async () => {
-      if (written && !confirm('기존 리뷰와 반박이 모두 삭제됩니다. 계속할까요?')) return;
+      if (written && !confirm('기존 리뷰, 반박, 팀원 평가가 모두 삭제됩니다. 계속할까요?')) return;
       try {
         const onTeam = new Set(plan.teams.flatMap((x) => x.members));
         const teamNames = Object.fromEntries(Object.entries(plan.nameMap).filter(([sn]) => onTeam.has(sn)));
@@ -198,9 +246,10 @@ function overview(el) {
     try {
       await api.action('settings', {
         open: form.has('open'), review_deadline: fromKstInput(form.get('review_deadline')), rebuttal_deadline: fromKstInput(form.get('rebuttal_deadline')), released: form.has('released'),
+        member_open: form.has('member_open'), member_deadline: fromKstInput(form.get('member_deadline')),
       });
       const onOff = (v) => (v ? '켜짐' : '꺼짐');
-      flash = { selector: '#settings .state', text: `저장했습니다. 리뷰 시작 ${onOff(form.has('open'))} · 반박 시작 ${onOff(form.has('released'))}` };
+      flash = { selector: '#settings .state', text: `저장했습니다. 리뷰 시작 ${onOff(form.has('open'))} · 반박 시작 ${onOff(form.has('released'))} · 팀원 평가 ${onOff(form.has('member_open'))}` };
       await refresh();
     } catch (err) { note.className = 'state err'; note.textContent = errorText(t, err, settings); }
   };
@@ -234,6 +283,11 @@ function exportCsv(type) {
       team: s.team_no ?? '', student_number: s.student_number, name: n[s.student_number] ?? '', email: s.email ?? '', registered: s.registered ? 'yes' : 'no',
       assigned: s.assigned, submitted: s.submitted, drafts: s.drafts, invalid: s.invalid, diligence_mean: s.diligence === null ? '' : s.diligence.toFixed(2),
     }));
+  } else if (type === 'members') {
+    rows = memberTeams().flatMap((t) => t.evals.map((e) => ({
+      team: t.team_no, rater_student_number: e.rater, rater_name: n[e.rater] ?? '', ratee_student_number: e.ratee, ratee_name: n[e.ratee] ?? '',
+      self: e.rater === e.ratee ? 'yes' : '', score: e.score, comment: e.comment, updated_at: e.updated_at,
+    }))).sort((a, b) => a.team - b.team);
   } else {
     const teamOf = new Map(admin.roster.map((r) => [r.student_number, r.team_no]));
     rows = admin.reviews.map((r) => ({

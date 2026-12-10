@@ -39,6 +39,7 @@ function header() {
   const links = [];
   if (data && !data.enrollment_required) {
     if (data.role !== 'admin' || data.assignments.length) links.push(`<a href="#/">${esc(t.myReviews)}</a>`, `<a href="#/team">${esc(t.myTeam)}</a>`);
+    if (data.member_eval) links.push(`<a href="#/members">${esc(t.memberEval)}</a>`);
     if (data.role === 'admin') links.push(`<a href="#/admin">${esc(t.admin)}</a>`);
   }
   links.push(`<button class="link nav-btn" data-lang>${lang === 'ko' ? 'English' : '한국어'}</button>`);
@@ -121,6 +122,7 @@ function route() {
   if (path.length === 0) return dashboardView(el);
   if (path[0] === 'review' && path[1]) return reviewView(el, path[1]);
   if (path[0] === 'team') return teamView(el);
+  if (path[0] === 'members') return memberEvalView(el);
   if (path[0] === 'admin' && data.role === 'admin') return renderAdmin(el, path.slice(1));
   el.innerHTML = `<p class="card">${esc(t.notFound)}</p>`;
 }
@@ -189,13 +191,20 @@ function newPasswordView(el) {
   };
 }
 
+// A reminder shown on the other pages while the teammate evaluation is open and not yet submitted.
+function memberTodoHtml() {
+  const { t, data } = state, ev = data.member_eval;
+  if (!ev || ev.closed || ev.members.every((m) => m.score !== null)) return '';
+  return `<p class="notice warn">${esc(t.memberTodo)} <a href="#/members">${esc(t.memberGo)} →</a></p>`;
+}
+
 function dashboardView(el) {
   const { t, lang, data } = state;
   const rows = data.assignments;
   const done = rows.filter((r) => r.status === 'submitted').length;
   const closed = data.settings.review_closed;
-  if (!data.settings.open) { el.innerHTML = `<h1>${esc(t.myReviews)}</h1><p class="card">${esc(t.notOpen)}</p>`; return; }
-  el.innerHTML = `<h1>${esc(t.myReviews)}</h1>
+  if (!data.settings.open) { el.innerHTML = `<h1>${esc(t.myReviews)}</h1>${memberTodoHtml()}<p class="card">${esc(t.notOpen)}</p>`; return; }
+  el.innerHTML = `<h1>${esc(t.myReviews)}</h1>${memberTodoHtml()}
     <div class="meta"><div><b>${esc(t.progress(done, rows.length))}</b></div>
       <div>${esc(t.deadline)}<b>${esc(formatKst(data.settings.review_deadline, lang) ?? t.noDeadline)}</b></div></div>
     <p class="notice ${closed ? 'warn' : ''}">${esc(closed ? t.deadlinePassed : t.anonymous)}</p>
@@ -358,12 +367,12 @@ function teamView(el) {
   const mine = data.my_team, people = (mine?.members ?? []).filter(Boolean);
   const membersHtml = !mine ? '' : `<p class="small">${esc(people.length === mine.members.length && people.length ? t.teamMembers(people.join(', ')) : t.teamSize(mine.members?.length ?? 0))}</p>`;
   if (!data.team) {
-    el.innerHTML = `<h1>${esc(t.myTeam)}</h1>${mine ? `<div class="card"><p class="tag">${esc(t.team(mine.team_no))}</p><h2>${esc(mine.title)}</h2>${membersHtml}<p class="small">${esc(t.teamWrong)}</p></div>` : ''}
+    el.innerHTML = `<h1>${esc(t.myTeam)}</h1>${memberTodoHtml()}${mine ? `<div class="card"><p class="tag">${esc(t.team(mine.team_no))}</p><h2>${esc(mine.title)}</h2>${membersHtml}<p class="small">${esc(t.teamWrong)}</p></div>` : ''}
       <p class="card">${esc(t.locked)}</p>`;
     return;
   }
   const team = data.team, s = data.settings, closed = s.rebuttal_closed;
-  el.innerHTML = `<p class="tag">${esc(t.team(team.team_no))}</p><h1>${esc(team.title)}</h1>${membersHtml}<p class="sub">${esc(t.received(team.reviews.length))}</p>
+  el.innerHTML = `<p class="tag">${esc(t.team(team.team_no))}</p><h1>${esc(team.title)}</h1>${membersHtml}${memberTodoHtml()}<p class="sub">${esc(t.received(team.reviews.length))}</p>
     ${team.reviews.map((r) => reviewCardHtml(r)).join('')}
     <form class="card" id="rebuttal"><h2>${esc(t.rebuttal)}</h2><p class="small">${esc(t.rebuttalGuide)}</p>
       ${s.rebuttal_deadline ? `<p class="small">${esc(t.rebuttalDeadline)}: <b>${esc(formatKst(s.rebuttal_deadline, lang))}</b></p>` : ''}
@@ -386,5 +395,56 @@ function teamView(el) {
       team.rebuttals = items;
       note.className = 'state ok'; note.textContent = t.rebuttalSaved;
     } catch (err) { note.className = 'state err'; note.textContent = errorText(t, err, s); }
+  };
+}
+
+// Teammate evaluation: one score from 1 to 5 for each member of the team, the student
+// included, and an optional comment. The server returns only what this student gave.
+function memberEvalView(el) {
+  const { t, lang, data, api } = state;
+  const ev = data.member_eval;
+  if (!ev) { el.innerHTML = `<h1>${esc(t.memberEval)}</h1><p class="card">${esc(t.memberNone)}</p>`; return; }
+  const closed = ev.closed;
+  // What is on screen is kept on the data, so a language switch redraws it as typed.
+  ev.form ??= ev.members.map((m) => ({ key: m.key, score: m.score, comment: m.comment ?? '' }));
+  const form = ev.form;
+  let note = ev.note ?? { kind: '', msg: '' };
+  delete ev.note;
+  const submitted = () => ev.members.every((m) => m.score !== null);
+  const label = (m, i) => `${m.name || t.memberUnnamed(i + 1)}${m.self ? ` (${t.memberSelf})` : ''}`;
+  el.innerHTML = `<h1>${esc(t.memberEval)}</h1><p class="sub">${esc(t.memberIntro)}</p>
+    <p class="notice">${esc(t.memberPrivate)}</p>
+    ${ev.deadline ? `<div class="meta"><div>${esc(t.memberDeadline)}<b>${esc(formatKst(ev.deadline, lang))}</b></div></div>` : ''}
+    ${closed ? `<p class="notice warn">${esc(t.memberClosed)}</p>` : ''}
+    <form class="card" id="members">
+      ${ev.members.map((m, i) => `<div class="crit" role="radiogroup" aria-labelledby="mem-${i}">
+        <div class="crit-name" id="mem-${i}">${esc(label(m, i))}</div>
+        <div class="scale">${t.memberScale.map((text, j) => `<label>
+          <input type="radio" name="m${i}" value="${j + 1}" ${form[i].score === j + 1 ? 'checked' : ''} ${closed ? 'disabled' : ''}><b>${j + 1}</b>${esc(text)}</label>`).join('')}</div>
+        <div class="field"><label for="mc-${i}">${esc(t.memberComment)}</label><p class="hint">${esc(t.memberCommentHint)}</p>
+          <textarea id="mc-${i}" data-i="${i}" maxlength="1000" ${closed ? 'disabled' : ''}>${esc(form[i].comment)}</textarea></div></div>`).join('')}
+      ${closed ? '' : `<div class="actions"><button class="btn" type="submit">${esc(submitted() ? t.memberResave : t.memberSave)}</button><span class="state ${note.kind}" role="status">${esc(note.msg)}</span></div>`}
+    </form>`;
+  const f = el.querySelector('#members');
+  const dirty = () => form.some((x, i) => x.score !== ev.members[i].score || x.comment !== (ev.members[i].comment ?? ''));
+  f.onchange = (e) => { if (e.target.type === 'radio') form[Number(e.target.name.slice(1))].score = Number(e.target.value); };
+  f.oninput = (e) => { if (e.target.dataset.i) form[Number(e.target.dataset.i)].comment = e.target.value; };
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const state_ = f.querySelector('.state'), btn = f.querySelector('button[type=submit]');
+    btn.disabled = true;
+    try {
+      await api.action('save_member_eval', { items: form.map((x) => ({ key: x.key, score: x.score, comment: x.comment })) });
+      ev.members.forEach((m, i) => { m.score = form[i].score; m.comment = form[i].comment.trim(); form[i].comment = m.comment; });
+      ev.note = { kind: 'ok', msg: t.memberSaved };
+      rerender = true; // same page, drawn again with the saved state
+      route();
+    } catch (err) { state_.className = 'state err'; state_.textContent = errorText(t, err, data.settings); btn.disabled = false; }
+  };
+  const warn = (e) => { if (dirty()) e.preventDefault(); };
+  window.addEventListener('beforeunload', warn);
+  leave = (staying) => {
+    if (!staying && !closed && dirty()) { if (!confirm(t.memberLeave)) return false; delete ev.form; }
+    window.removeEventListener('beforeunload', warn);
   };
 }

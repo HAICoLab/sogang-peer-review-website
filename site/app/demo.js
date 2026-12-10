@@ -34,7 +34,7 @@ const endOfDay = (days) => {
 
 function fresh() {
   return {
-    signedIn: false, released: false, rebuttals: [], // starts at the sign-in page, like the real site
+    signedIn: false, released: false, rebuttals: [], memberEval: {}, // starts at the sign-in page, like the real site
     reviews: Object.fromEntries(teams.map(([no]) => [`demo-${no}`, { status: 'none', scores: [], strengths: [], weaknesses: [] }])),
   };
 }
@@ -78,6 +78,7 @@ export function demoApi(config) {
         course_code: config.courseCode, role: 'student', team_no: 1, settings: settings(s),
         assignments: teams.slice(0, config.reviewsPerStudent ?? 5).map(([no, title]) => ({ id: `demo-${no}`, team_no: no, title, youtube_url: config.inPerson ? null : VIDEO, report_url: PDF, slides_url: no % 2 ? PDF : null, code_url: config.inPerson ? 'https://github.com/' : null, ...s.reviews[`demo-${no}`] })),
         my_team: { team_no: 1, title: 'Read It Right: A Tone Checker for Group Chat Messages', members: ['Alex Kim', 'Jamie Park', 'Morgan Lee'] },
+        member_eval: { deadline: endOfDay(5), closed: false, members: ['Alex Kim', 'Jamie Park', 'Morgan Lee'].map((name, i) => ({ key: i + 1, name, self: i === 0, score: s.memberEval?.[i + 1]?.score ?? null, comment: s.memberEval?.[i + 1]?.comment ?? '' })) },
         ...(s.released ? { team: { team_no: 1, title: 'Read It Right: A Tone Checker for Group Chat Messages', reviews: received, rebuttals: s.rebuttals } } : {}),
       };
     },
@@ -100,6 +101,14 @@ export function demoApi(config) {
         if (!s.released) throw new Error('pr:auth');
         if (!Array.isArray(payload.items) || payload.items.some((x) => ![1, 2, 3].includes(x.pos) || String(x.body ?? '').length > 5000)) throw new Error('pr:invalid');
         s.rebuttals = payload.items.map((x) => ({ pos: x.pos, reviewer_no: x.reviewer_no ?? null, body: x.body ?? '' }));
+        save(s);
+        return { ok: true };
+      }
+      if (action === 'save_member_eval') {
+        const items = payload.items;
+        if (!Array.isArray(items) || items.some((x) => String(x.comment ?? '').length > 1000)) throw new Error('pr:invalid');
+        if (items.length !== 3 || items.some((x) => ![1, 2, 3, 4, 5].includes(x.score)) || [1, 2, 3].some((k) => !items.some((x) => x.key === k))) throw new Error('pr:member_scores');
+        s.memberEval = Object.fromEntries(items.map((x) => [x.key, { score: x.score, comment: String(x.comment ?? '').trim() }]));
         save(s);
         return { ok: true };
       }
