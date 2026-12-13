@@ -17,8 +17,6 @@ export const config = {
   // one strength and one point to improve.
   reviewsPerStudent: 6,
   minItems: 1,
-  // Off until this Supabase project can send mail (custom SMTP and redirect URL).
-  passwordReset: false,
   scale: {
     ko: ['매우 미흡', '미흡', '보통', '우수', '매우 우수'],
     en: ['Very weak', 'Weak', 'Adequate', 'Good', 'Excellent'],
