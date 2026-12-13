@@ -13,10 +13,10 @@ export const config = {
   readRpc: 'sts2016_pr_read',
   actionRpc: 'sts2016_pr_action',
   teamBuildingUrl: 'https://haicolab.sogang.ac.kr/courses/sts2026/2026-fall/team-building/',
-  // The course guide asks each student to review six teams, with a short comment: at least
-  // one strength and one point to improve.
+  // The course guide asks each student to review six teams, with at least two strengths
+  // and two weaknesses, as in ENG2112.
   reviewsPerStudent: 6,
-  minItems: 1,
+  minItems: 2,
   scale: {
     ko: ['매우 미흡', '미흡', '보통', '우수', '매우 우수'],
     en: ['Very weak', 'Weak', 'Adequate', 'Good', 'Excellent'],
