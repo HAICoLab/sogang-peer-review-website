@@ -40,7 +40,7 @@ export const config = {
 config.finalCriteria = [
   ...config.criteria,
   {
-    ko: { name: '발표', q: '발표가 명확하고 설득력 있었는가? 프로젝트의 핵심을 청중이 이해하도록 전달했는가?' },
-    en: { name: 'Presentation', q: 'Was the presentation clear and convincing? Did it get the core of the project across to the audience?' },
+    ko: { name: '발표 완성도', q: '발표자가 스크립트에 의존하지 않으며, 짜임새 있게 진행되었는가? 말의 속도와 구성이 청중이 따라가기에 적절했는가?' },
+    en: { name: 'Presentation Quality', q: 'Did the presenters speak without relying on a script, and was the presentation well organized? Were the pace and structure easy for the audience to follow?' },
   },
 ];
