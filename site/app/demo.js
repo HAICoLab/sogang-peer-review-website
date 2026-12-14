@@ -48,6 +48,7 @@ export function demoApi(config) {
     open: true, released: s.released, review_closed: false, rebuttal_closed: false,
     review_deadline: endOfDay(3), rebuttal_deadline: endOfDay(5),
     criteria: config.criteria.length, min_items: config.minItems ?? 2, max_items: 4, item_min: 15, item_max: 200,
+    final_criteria: config.finalCriteria?.length ?? config.criteria.length + 1,
   });
 
   // Same rules as pr_points in the SQL.
@@ -79,6 +80,7 @@ export function demoApi(config) {
         assignments: teams.slice(0, config.reviewsPerStudent ?? 5).map(([no, title]) => ({ id: `demo-${no}`, team_no: no, title, youtube_url: config.inPerson ? null : VIDEO, report_url: PDF, slides_url: no % 2 ? PDF : null, code_url: config.inPerson ? 'https://github.com/' : null, ...s.reviews[`demo-${no}`] })),
         my_team: { team_no: 1, title: 'Read It Right: A Tone Checker for Group Chat Messages', members: ['Alex Kim', 'Jamie Park', 'Morgan Lee'] },
         member_eval: { deadline: endOfDay(5), closed: false, members: ['Alex Kim', 'Jamie Park', 'Morgan Lee'].map((name, i) => ({ key: i + 1, name, self: i === 0, score: s.memberEval?.[i + 1]?.score ?? null, comment: s.memberEval?.[i + 1]?.comment ?? '' })) },
+        ...(config.finalCriteria ? { finals: { deadline: endOfDay(5), closed: false, teams: [teams[3], teams[0], teams[5]].filter(Boolean).map(([no, title], i) => ({ team_no: no, seq: i + 1, title, youtube_url: null, report_url: PDF, slides_url: PDF, code_url: null, locked: false, own: no === 1, scores: s.finals?.[no] ?? null })) } } : {}),
         ...(s.released ? { team: { team_no: 1, title: 'Read It Right: A Tone Checker for Group Chat Messages', reviews: received, rebuttals: s.rebuttals } } : {}),
       };
     },
@@ -101,6 +103,14 @@ export function demoApi(config) {
         if (!s.released) throw new Error('pr:auth');
         if (!Array.isArray(payload.items) || payload.items.some((x) => ![1, 2, 3].includes(x.pos) || String(x.body ?? '').length > 5000)) throw new Error('pr:invalid');
         s.rebuttals = payload.items.map((x) => ({ pos: x.pos, reviewer_no: x.reviewer_no ?? null, body: x.body ?? '' }));
+        save(s);
+        return { ok: true };
+      }
+      if (action === 'save_final') {
+        const n = config.finalCriteria?.length ?? 0;
+        if (!Array.isArray(payload.scores) || payload.scores.length !== n || payload.scores.some((v) => ![1, 2, 3, 4, 5].includes(v))) throw new Error('pr:scores');
+        if (payload.team_no === 1) throw new Error('pr:auth');
+        s.finals = { ...s.finals, [payload.team_no]: payload.scores };
         save(s);
         return { ok: true };
       }

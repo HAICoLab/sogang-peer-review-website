@@ -39,6 +39,7 @@ function header() {
   const links = [];
   if (data && !data.enrollment_required) {
     if (data.role !== 'admin' || data.assignments.length) links.push(`<a href="#/">${esc(t.myReviews)}</a>`, `<a href="#/team">${esc(t.myTeam)}</a>`);
+    if (data.finals) links.push(`<a href="#/finals">${esc(t.finals)}</a>`);
     if (data.member_eval) links.push(`<a href="#/members">${esc(t.memberEval)}</a>`);
     if (data.role === 'admin') links.push(`<a href="#/admin">${esc(t.admin)}</a>`);
   }
@@ -123,6 +124,7 @@ function route() {
   if (path[0] === 'review' && path[1]) return reviewView(el, path[1]);
   if (path[0] === 'team') return teamView(el);
   if (path[0] === 'members') return memberEvalView(el);
+  if (path[0] === 'finals') return path[1] ? finalTeamView(el, Number(path[1])) : finalsView(el);
   if (path[0] === 'admin' && data.role === 'admin') return renderAdmin(el, path.slice(1));
   el.innerHTML = `<p class="card">${esc(t.notFound)}</p>`;
 }
@@ -198,13 +200,23 @@ function memberTodoHtml() {
   return `<p class="notice warn">${esc(t.memberTodo)} <a href="#/members">${esc(t.memberGo)} →</a></p>`;
 }
 
+// The criteria of the finalist review: the course lists them, the server says how many.
+export const finalCriteria = () => (state.config.finalCriteria ?? state.config.criteria).slice(0, state.data.settings.final_criteria);
+const finalState = (x) => (x.own ? 'own' : x.scores ? 'submitted' : x.locked ? 'locked' : 'none');
+
+function finalsTodoHtml() {
+  const { t, data } = state, fin = data.finals;
+  if (!fin || fin.closed || !fin.teams.some((x) => finalState(x) === 'none')) return '';
+  return `<p class="notice warn">${esc(t.finalsTodo)} <a href="#/finals">${esc(t.finalsGo)} →</a></p>`;
+}
+
 function dashboardView(el) {
   const { t, lang, data } = state;
   const rows = data.assignments;
   const done = rows.filter((r) => r.status === 'submitted').length;
   const closed = data.settings.review_closed;
-  if (!data.settings.open) { el.innerHTML = `<h1>${esc(t.myReviews)}</h1>${memberTodoHtml()}<p class="card">${esc(t.notOpen)}</p>`; return; }
-  el.innerHTML = `<h1>${esc(t.myReviews)}</h1>${memberTodoHtml()}
+  if (!data.settings.open) { el.innerHTML = `<h1>${esc(t.myReviews)}</h1>${finalsTodoHtml()}${memberTodoHtml()}<p class="card">${esc(t.notOpen)}</p>`; return; }
+  el.innerHTML = `<h1>${esc(t.myReviews)}</h1>${finalsTodoHtml()}${memberTodoHtml()}
     <div class="meta"><div><b>${esc(t.progress(done, rows.length))}</b></div>
       <div>${esc(t.deadline)}<b>${esc(formatKst(data.settings.review_deadline, lang) ?? t.noDeadline)}</b></div></div>
     <p class="notice ${closed ? 'warn' : ''}">${esc(closed ? t.deadlinePassed : t.anonymous)}</p>
@@ -445,6 +457,71 @@ function memberEvalView(el) {
   window.addEventListener('beforeunload', warn);
   leave = (staying) => {
     if (!staying && !closed && dirty()) { if (!confirm(t.memberLeave)) return false; delete ev.form; }
+    window.removeEventListener('beforeunload', warn);
+  };
+}
+
+// Finalist review: every student scores each finalist, in presentation order, on the
+// finalist criteria. There is nothing to write, and a student never scores their own team.
+function finalsView(el) {
+  const { t, lang, data } = state, fin = data.finals;
+  if (!fin) { el.innerHTML = `<h1>${esc(t.finals)}</h1><p class="card">${esc(t.finalsNone)}</p>`; return; }
+  const mine = fin.teams.filter((x) => !x.own), done = mine.filter((x) => x.scores).length;
+  el.innerHTML = `<h1>${esc(t.finals)}</h1><p class="sub">${esc(t.finalsIntro)}</p>
+    <div class="meta"><div><b>${esc(t.progress(done, mine.length))}</b></div>
+      <div>${esc(t.deadline)}<b>${esc(formatKst(fin.deadline, lang) ?? t.noDeadline)}</b></div></div>
+    <p class="notice ${fin.closed ? 'warn' : ''}">${esc(fin.closed ? t.finalsClosed : t.finalsPrivate)}</p>
+    <ul class="list">${fin.teams.map((x) => { const st = finalState(x); return `<li class="item">
+      <span class="item-no">${esc(t.finalsOrder(x.seq))} · ${esc(t.team(x.team_no))}</span><span class="item-title">${esc(x.title)}</span>
+      ${st === 'own' ? `<span class="badge">${esc(t.finalsOwn)}</span>`
+        : st === 'locked' ? `<span class="badge">${esc(t.teamLocked)}</span>`
+        : `<span class="badge ${st === 'submitted' ? 'submitted' : ''}">${esc(t.status[st])}</span>
+      <a class="btn ${st === 'submitted' ? 'ghost' : ''}" href="#/finals/${x.team_no}">${esc(st === 'submitted' ? t.view : t.finalsScore)}</a>`}
+    </li>`; }).join('')}</ul>`;
+}
+
+function finalTeamView(el, teamNo) {
+  const { t, lang, data, config, api } = state, fin = data.finals;
+  const x = fin?.teams.find((y) => y.team_no === teamNo);
+  if (!x || x.own) { el.innerHTML = `<p><a href="#/finals">${esc(t.back)}</a></p><p class="card">${esc(x ? t.finalsOwnNote : t.notFound)}</p>`; return; }
+  const crit = finalCriteria(), closed = fin.closed || x.locked;
+  x.form ??= Array.from({ length: crit.length }, (_, i) => x.scores?.[i] ?? null);
+  const form = x.form;
+  const note = x.note ?? { kind: '', msg: '' };
+  delete x.note;
+  const next = fin.teams.find((y) => y.seq > x.seq && finalState(y) === 'none') ?? fin.teams.find((y) => y.team_no !== x.team_no && finalState(y) === 'none');
+  const dirty = () => form.some((v, i) => v !== (x.scores?.[i] ?? null));
+  el.innerHTML = `<p><a href="#/finals">${esc(t.back)}</a></p><p class="tag">${esc(t.finalsOrder(x.seq))} · ${esc(t.team(x.team_no))}</p><h1 class="page-title">${esc(x.title)}</h1>
+    ${closed ? `<p class="notice warn">${esc(fin.closed ? t.finalsClosed : t.errors['pr:team_closed'])}</p>` : ''}
+    <div class="split"><div class="left">${materialsHtml(x)}</div>
+    <form class="card" id="final"><h2>${esc(t.scores)}</h2>
+      ${crit.map((c, i) => `<div class="crit" role="radiogroup" aria-labelledby="fcrit-${i}">
+        <div class="crit-name" id="fcrit-${i}">${i + 1}. ${esc(c[lang].name)}</div><p class="crit-q">${esc(c[lang].q)}</p>
+        <div class="scale">${config.scale[lang].map((label, j) => `<label>
+          <input type="radio" name="f${i}" value="${j + 1}" ${form[i] === j + 1 ? 'checked' : ''} ${closed ? 'disabled' : ''}><b>${j + 1}</b>${esc(label)}</label>`).join('')}</div></div>`).join('')}
+      ${closed ? '' : `<div class="actions"><button class="btn" type="submit">${esc(x.scores ? t.resubmit : t.submit)}</button><span class="state ${note.kind}" role="status">${esc(note.msg)}</span>
+        ${x.scores && !dirty() && next ? `<a class="btn ghost" href="#/finals/${next.team_no}">${esc(t.finalsNext)} →</a>` : ''}</div>`}
+    </form></div>`;
+  const f = el.querySelector('#final');
+  f.onchange = (e) => { if (e.target.type === 'radio') form[Number(e.target.name.slice(1))] = Number(e.target.value); };
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const out = f.querySelector('.state'), btn = f.querySelector('button[type=submit]');
+    if (form.includes(null)) { out.className = 'state err'; out.textContent = t.errors['pr:scores']; return; }
+    btn.disabled = true;
+    try {
+      await api.action('save_final', { team_no: x.team_no, scores: form });
+      x.scores = [...form];
+      x.note = { kind: 'ok', msg: t.finalsSaved };
+      rerender = true;
+      route();
+    } catch (err) { out.className = 'state err'; out.textContent = errorText(t, err, data.settings); btn.disabled = false; }
+  };
+  const warn = (e) => { if (dirty()) e.preventDefault(); };
+  window.addEventListener('beforeunload', warn);
+  leave = (staying) => {
+    if (!staying && !closed && dirty()) { if (!confirm(t.finalsLeave)) return false; }
+    if (!staying) delete x.form;
     window.removeEventListener('beforeunload', warn);
   };
 }

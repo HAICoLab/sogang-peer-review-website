@@ -1,5 +1,5 @@
 // Instructor pages. Only an account with the admin role receives data.admin from the server.
-import { esc, materialsHtml, redraw, refresh, reviewCardHtml, state } from './app.js';
+import { esc, finalCriteria, materialsHtml, redraw, refresh, reviewCardHtml, state } from './app.js';
 import { assign, stats } from './assign.js';
 import { download, parseCsv, pick, toCsv } from './csv.js';
 import { errorText, fromKstInput, toKstInput } from './i18n.js';
@@ -100,6 +100,50 @@ function showFlash(el) {
   flash = null;
 }
 
+// Finalist review: one row per finalist in presentation order, with what the class gave.
+function finalRows() {
+  const { admin } = state.data, n = finalCriteria().length;
+  const students = admin.roster.length;
+  return (admin.final_teams ?? []).map((f) => {
+    const team = admin.teams.find((x) => x.team_no === f.team_no) ?? { title: '', members: [] };
+    const mine = (admin.final_reviews ?? []).filter((r) => r.team_no === f.team_no);
+    const totals = mine.map((r) => reviewScore(r.scores));
+    return {
+      ...f, title: team.title, eligible: students - team.members.length, count: mine.length,
+      mean: totals.length ? totals.reduce((a, b) => a + b, 0) / totals.length : null, peer: peerScore(totals),
+      means: Array.from({ length: n }, (_, i) => (mine.length ? mine.reduce((a, r) => a + r.scores[i], 0) / mine.length : null)),
+    };
+  });
+}
+
+function finalSectionHtml() {
+  const { admin, settings } = state.data, crit = finalCriteria(), rows = finalRows();
+  const ranked = [...rows].filter((x) => x.mean !== null).sort((a, b) => b.mean - a.mean);
+  const finalists = new Set(rows.map((x) => x.team_no));
+  const todo = admin.roster.map((r) => {
+    const need = rows.filter((x) => x.team_no !== r.team_no).length;
+    const done = (admin.final_reviews ?? []).filter((x) => x.reviewer === r.student_number && finalists.has(x.team_no)).length;
+    return { ...r, need, done };
+  }).filter((r) => r.done < r.need);
+  return `<section class="card" id="finals"><div class="review-head"><h2 style="margin:0">Finalist 리뷰</h2>
+      <span><button class="link" data-export="finals">Finalist 점수 CSV</button></span></div>
+    <p class="small">Finalist 팀을 발표 순서대로 지정하면 수강생 전원이 자기 팀을 뺀 모든 Finalist 팀에 점수를 줍니다. 항목은 ${crit.map((c) => esc(c.ko.name)).join(', ')} (${crit.length}개, 각 1~5점)이고 글로 쓰는 의견은 없습니다. 위 설정의 "Finalist 리뷰 시작"을 켜야 학생에게 보입니다.</p>
+    <form class="row" id="finals-form"><div><label class="small" for="final-teams">Finalist 팀 번호 (발표 순서대로, 쉼표로 구분)</label>
+        <input id="final-teams" type="text" name="teams" placeholder="예: 25, 6, 21, 31, 16" value="${esc(rows.map((x) => x.team_no).join(', '))}"></div>
+      <div class="fit"><button class="btn ghost" type="submit">Finalist 저장</button></div></form>
+    <p class="state" id="finals-state" role="status"></p>
+    ${rows.length ? `<div class="scroll"><table><thead><tr><th>발표</th><th>팀</th><th>프로젝트</th><th class="num">제출</th><th class="num">평균</th><th class="num">순위</th>
+        <th class="num">최고·최저 제외</th>${crit.map((c) => `<th class="num">${esc(c.ko.name)}</th>`).join('')}<th>점수 입력</th></tr></thead>
+      <tbody>${rows.map((x) => `<tr><td>${x.seq}</td><td style="white-space:nowrap">${x.team_no}팀</td><td>${esc(x.title)}</td>
+        <td class="num">${x.count}/${x.eligible}</td><td class="num"><b>${fmt(x.mean)}</b></td><td class="num">${x.mean === null ? '–' : ranked.indexOf(x) + 1}</td>
+        <td class="num">${fmt(x.peer)}</td>${x.means.map((m) => `<td class="num">${fmt(m)}</td>`).join('')}
+        <td style="white-space:nowrap">${x.open ? '열림' : '<b>닫힘</b>'} · <button class="link" data-final-open="${x.team_no}" data-next="${x.open ? '' : '1'}">${x.open ? '닫기' : '열기'}</button></td></tr>`).join('')}</tbody></table></div>
+      <p class="small" id="final-open-state">평균 = 받은 점수의 항목 평균을 다시 평균한 값. 발표가 끝난 팀만 열어 두려면 팀별로 닫아 두었다가 여세요. <button class="link" data-final-open="all" data-next="1">모두 열기</button> · <button class="link" data-final-open="all" data-next="">모두 닫기</button> <span class="state" role="status"></span></p>
+      <details><summary>아직 다 제출하지 않은 학생 ${todo.length}명 / ${admin.roster.length}명</summary>
+        <p class="small">${todo.map((r) => `${esc(who(r.student_number))} ${r.done}/${r.need}`).join(' · ') || '없음'}</p></details>` : '<p class="small">아직 지정된 Finalist 팀이 없습니다.</p>'}
+  </section>`;
+}
+
 export function renderAdmin(el, path) {
   if (path[0] === 'team' && path[1]) return teamDetail(el, Number(path[1]));
   overview(el);
@@ -144,6 +188,9 @@ function overview(el) {
       <div class="row">
         <div><label class="small" for="md">팀원 평가 마감 (한국 시간)</label><input id="md" type="datetime-local" name="member_deadline" value="${toKstInput(settings.member_deadline)}"></div>
         <div><label class="check"><input type="checkbox" name="member_open" ${settings.member_open ? 'checked' : ''}> 팀원 평가 시작 (2인 이상 팀의 학생에게 "팀원 평가" 메뉴 표시)</label></div></div>
+      <div class="row">
+        <div><label class="small" for="fd">Finalist 리뷰 마감 (한국 시간)</label><input id="fd" type="datetime-local" name="final_deadline" value="${toKstInput(settings.final_deadline)}"></div>
+        <div><label class="check"><input type="checkbox" name="final_open" ${settings.final_open ? 'checked' : ''}> Finalist 리뷰 시작 (수강생 전원에게 "Finalist 리뷰" 메뉴 표시)</label></div></div>
       <p class="small">무효 처리한 리뷰는 팀에 보이지 않고 점수 계산에서도 빠집니다. 공개 전에 무효 리뷰를 정리해 주세요. <span class="state" role="status"></span></p>
     </form>
 
@@ -159,6 +206,8 @@ function overview(el) {
           <td style="white-space:nowrap">${x.open !== false ? '열림' : '<b>닫힘</b>'} · <button class="link" data-team-open="${x.team_no}" data-next="${x.open !== false ? '' : '1'}">${x.open !== false ? '닫기' : '열기'}</button></td></tr>`).join('')}</tbody></table></div>
       <p class="small" id="team-open-state">수업 발표가 있는 과목은 발표가 끝난 팀만 열어 두면, 학생은 열린 팀의 리뷰만 쓸 수 있습니다. 위 설정의 "리뷰 시작"이 켜져 있어야 합니다. <button class="link" data-team-open="all" data-next="1">모든 팀 열기</button> · <button class="link" data-team-open="all" data-next="">모든 팀 닫기</button> <span class="state" role="status"></span></p>
     </section>
+
+    ${finalSectionHtml()}
 
     ${memberSectionHtml()}
 
@@ -247,9 +296,10 @@ function overview(el) {
       await api.action('settings', {
         open: form.has('open'), review_deadline: fromKstInput(form.get('review_deadline')), rebuttal_deadline: fromKstInput(form.get('rebuttal_deadline')), released: form.has('released'),
         member_open: form.has('member_open'), member_deadline: fromKstInput(form.get('member_deadline')),
+        final_open: form.has('final_open'), final_deadline: fromKstInput(form.get('final_deadline')),
       });
       const onOff = (v) => (v ? '켜짐' : '꺼짐');
-      flash = { selector: '#settings .state', text: `저장했습니다. 리뷰 시작 ${onOff(form.has('open'))} · 반박 시작 ${onOff(form.has('released'))} · 팀원 평가 ${onOff(form.has('member_open'))}` };
+      flash = { selector: '#settings .state', text: `저장했습니다. 리뷰 시작 ${onOff(form.has('open'))} · 반박 시작 ${onOff(form.has('released'))} · 팀원 평가 ${onOff(form.has('member_open'))} · Finalist 리뷰 ${onOff(form.has('final_open'))}` };
       await refresh();
     } catch (err) { note.className = 'state err'; note.textContent = errorText(t, err, settings); }
   };
@@ -262,6 +312,30 @@ function overview(el) {
         flash = { selector: '#team-open-state .state', text: `${all ? '모든 팀' : `${b.dataset.teamOpen}팀`}의 리뷰 작성을 ${open ? '열었습니다' : '닫았습니다'}` };
         await refresh();
       } catch (err) { const note = el.querySelector('#team-open-state .state'); note.className = 'state err'; note.textContent = errorText(t, err, settings); }
+    };
+  });
+  el.querySelector('#finals-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const note = el.querySelector('#finals-state');
+    const list = String(new FormData(e.target).get('teams')).split(/[\s,]+/).filter(Boolean).map(Number);
+    const unknown = list.filter((no) => !admin.teams.some((x) => x.team_no === no));
+    if (unknown.length || new Set(list).size !== list.length) { note.className = 'state err'; note.textContent = unknown.length ? `없는 팀 번호입니다: ${unknown.join(', ')}` : '같은 팀이 두 번 들어 있습니다.'; return; }
+    const dropped = (admin.final_reviews ?? []).some((r) => !list.includes(r.team_no));
+    if (dropped && !confirm('목록에서 빠지는 팀이 받은 Finalist 점수가 삭제됩니다. 계속할까요?')) return;
+    try {
+      await api.action('finals', { teams: list, criteria: (config.finalCriteria ?? config.criteria).length, reset: dropped });
+      flash = { selector: '#finals-state', text: `Finalist ${list.length}팀을 저장했습니다` };
+      await refresh();
+    } catch (err) { note.className = 'state err'; note.textContent = errorText(t, err, settings); }
+  };
+  el.querySelectorAll('[data-final-open]').forEach((b) => {
+    b.onclick = async () => {
+      const all = b.dataset.finalOpen === 'all', open = b.dataset.next === '1';
+      try {
+        await api.action('final_team_open', all ? { all: true, open } : { team_no: Number(b.dataset.finalOpen), open });
+        flash = { selector: '#final-open-state .state', text: `${all ? '모든 Finalist 팀' : `${b.dataset.finalOpen}팀`}의 점수 입력을 ${open ? '열었습니다' : '닫았습니다'}` };
+        await refresh();
+      } catch (err) { const note = el.querySelector('#final-open-state .state'); note.className = 'state err'; note.textContent = errorText(t, err, settings); }
     };
   });
   el.querySelectorAll('[data-export]').forEach((b) => { b.onclick = () => exportCsv(b.dataset.export); });
@@ -283,6 +357,13 @@ function exportCsv(type) {
       team: s.team_no ?? '', student_number: s.student_number, name: n[s.student_number] ?? '', email: s.email ?? '', registered: s.registered ? 'yes' : 'no',
       assigned: s.assigned, submitted: s.submitted, drafts: s.drafts, invalid: s.invalid, diligence_mean: s.diligence === null ? '' : s.diligence.toFixed(2),
     }));
+  } else if (type === 'finals') {
+    const fc = finalCriteria(), teamOf = new Map(admin.roster.map((r) => [r.student_number, r.team_no]));
+    const seq = new Map((admin.final_teams ?? []).map((f) => [f.team_no, f.seq]));
+    rows = (admin.final_reviews ?? []).map((r) => ({
+      order: seq.get(r.team_no) ?? '', finalist_team: r.team_no, reviewer_student_number: r.reviewer, reviewer_name: n[r.reviewer] ?? '', reviewer_team: teamOf.get(r.reviewer) ?? '',
+      ...Object.fromEntries(fc.map((c, i) => [c.en.name, r.scores[i] ?? ''])), mean: reviewScore(r.scores).toFixed(3), updated_at: r.updated_at,
+    })).sort((a, b) => a.order - b.order);
   } else if (type === 'members') {
     rows = memberTeams().flatMap((t) => t.evals.map((e) => ({
       team: t.team_no, rater_student_number: e.rater, rater_name: n[e.rater] ?? '', ratee_student_number: e.ratee, ratee_name: n[e.ratee] ?? '',

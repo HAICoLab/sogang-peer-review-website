@@ -34,3 +34,13 @@ export const config = {
     },
   ],
 };
+
+// The finalist review, which every student gives to each finalist: the four criteria above
+// and one more, with no written comment.
+config.finalCriteria = [
+  ...config.criteria,
+  {
+    ko: { name: '발표', q: '발표가 명확하고 설득력 있었는가? 프로젝트의 핵심을 청중이 이해하도록 전달했는가?' },
+    en: { name: 'Presentation', q: 'Was the presentation clear and convincing? Did it get the core of the project across to the audience?' },
+  },
+];

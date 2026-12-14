@@ -86,8 +86,29 @@ create table if not exists team_private.pr_member_evals (
   primary key (rater, ratee)
 );
 
+-- Finalists: the teams chosen to present again, in presentation order. Every student
+-- scores each of them (never their own team) on the course's finalist criteria, with no
+-- written comment. Only the instructor reads the scores.
+alter table team_private.pr_settings add column if not exists final_open boolean not null default false;
+alter table team_private.pr_settings add column if not exists final_deadline timestamptz;
+alter table team_private.pr_settings add column if not exists final_criteria integer check (final_criteria between 1 and 10);
+create table if not exists team_private.pr_final_teams (
+  team_no integer primary key references team_private.pr_teams(team_no) on delete cascade,
+  seq integer not null unique,
+  open boolean not null default true
+);
+create table if not exists team_private.pr_final_reviews (
+  reviewer text not null references team_private.roster(student_number),
+  team_no integer not null references team_private.pr_final_teams(team_no) on delete cascade,
+  scores jsonb not null,
+  updated_at timestamptz not null default now(),
+  primary key (reviewer, team_no)
+);
+
 alter table team_private.pr_settings enable row level security;
 alter table team_private.pr_member_evals enable row level security;
+alter table team_private.pr_final_teams enable row level security;
+alter table team_private.pr_final_reviews enable row level security;
 alter table team_private.pr_teams enable row level security;
 alter table team_private.pr_team_members enable row level security;
 alter table team_private.pr_assignments enable row level security;
@@ -137,7 +158,9 @@ begin
       'rebuttal_closed', s.rebuttal_deadline is not null and now() > s.rebuttal_deadline,
       'criteria', s.criteria, 'min_items', s.min_items, 'max_items', s.max_items,
       'item_min', s.item_min, 'item_max', s.item_max,
-      'member_open', s.member_open, 'member_deadline', s.member_deadline),
+      'member_open', s.member_open, 'member_deadline', s.member_deadline,
+      'final_open', s.final_open, 'final_deadline', s.final_deadline,
+      'final_criteria', coalesce(s.final_criteria, s.criteria + 1)),
     'assignments', coalesce((select jsonb_agg(jsonb_build_object(
         'id', a.id, 'team_no', t.team_no, 'title', t.title,
         'youtube_url', t.youtube_url, 'report_url', t.report_url, 'slides_url', t.slides_url, 'code_url', t.code_url, 'locked', not t.open,
@@ -170,6 +193,20 @@ begin
         from (select m.student_number, m.name, row_number() over (order by m.student_number) as k
               from team_private.pr_team_members m where m.team_no = my_team) x
         left join team_private.pr_member_evals e on e.rater = me.student_number and e.ratee = x.student_number)));
+  end if;
+
+  -- Finalist review: the finalists in presentation order, with this student's own scores.
+  -- A student does not score their own team.
+  if s.final_open and me.role <> 'admin' and exists (select 1 from team_private.pr_final_teams) then
+    result := result || jsonb_build_object('finals', jsonb_build_object(
+      'deadline', s.final_deadline,
+      'closed', s.final_deadline is not null and now() > s.final_deadline,
+      'teams', (select jsonb_agg(jsonb_build_object(
+          'team_no', t.team_no, 'seq', f.seq, 'title', t.title,
+          'youtube_url', t.youtube_url, 'report_url', t.report_url, 'slides_url', t.slides_url, 'code_url', t.code_url,
+          'locked', not f.open, 'own', t.team_no is not distinct from my_team, 'scores', r.scores) order by f.seq)
+        from team_private.pr_final_teams f join team_private.pr_teams t on t.team_no = f.team_no
+        left join team_private.pr_final_reviews r on r.team_no = f.team_no and r.reviewer = me.student_number)));
   end if;
 
   -- What a team sees about its reviewers is the reviewer number and nothing else:
@@ -211,7 +248,12 @@ begin
       'member_evals', coalesce((select jsonb_agg(jsonb_build_object(
           'rater', e.rater, 'ratee', e.ratee, 'score', e.score, 'comment', e.comment, 'updated_at', e.updated_at)
           order by e.rater, e.ratee)
-        from team_private.pr_member_evals e), '[]'::jsonb)));
+        from team_private.pr_member_evals e), '[]'::jsonb),
+      'final_teams', coalesce((select jsonb_agg(jsonb_build_object('team_no', f.team_no, 'seq', f.seq, 'open', f.open) order by f.seq)
+        from team_private.pr_final_teams f), '[]'::jsonb),
+      'final_reviews', coalesce((select jsonb_agg(jsonb_build_object(
+          'reviewer', r.reviewer, 'team_no', r.team_no, 'scores', r.scores, 'updated_at', r.updated_at) order by r.team_no, r.reviewer)
+        from team_private.pr_final_reviews r), '[]'::jsonb)));
   end if;
   return result;
 end $$;
@@ -297,6 +339,24 @@ begin
             from team_private.pr_team_members m where m.team_no = my_team) x on x.k::text = i->>'key'
     on conflict (rater, ratee) do update set score = excluded.score, comment = excluded.comment, updated_at = now();
     return jsonb_build_object('ok', true);
+
+  elsif action = 'save_final' then
+    if not s.final_open or me.role = 'admin' then raise exception 'pr:auth'; end if;
+    if s.final_deadline is not null and now() > s.final_deadline then raise exception 'pr:closed'; end if;
+    if coalesce(payload->>'team_no', '') !~ '^\d{1,6}$' then raise exception 'pr:invalid'; end if;
+    no := (payload->>'team_no')::integer;
+    if not exists (select 1 from team_private.pr_final_teams f where f.team_no = no) then raise exception 'pr:invalid'; end if;
+    select team_no into my_team from team_private.pr_team_members where student_number = me.student_number;
+    if no is not distinct from my_team then raise exception 'pr:auth'; end if;
+    if not (select f.open from team_private.pr_final_teams f where f.team_no = no) then raise exception 'pr:team_closed'; end if;
+    scores := payload->'scores';
+    if scores is null or jsonb_typeof(scores) <> 'array' or jsonb_array_length(scores) <> coalesce(s.final_criteria, s.criteria + 1)
+      or exists (select 1 from jsonb_array_elements(scores) e where jsonb_typeof(e) <> 'number' or e::text !~ '^[1-5]$') then
+      raise exception 'pr:scores';
+    end if;
+    insert into team_private.pr_final_reviews (reviewer, team_no, scores) values (me.student_number, no, scores)
+    on conflict (reviewer, team_no) do update set scores = excluded.scores, updated_at = now();
+    return jsonb_build_object('ok', true);
   end if;
 
   if me.role <> 'admin' then raise exception 'pr:auth'; end if;
@@ -304,13 +364,15 @@ begin
   if action = 'setup' then
     -- Replaces teams and the review assignment. Existing reviews or teammate evaluations
     -- block this unless reset is set.
-    if (exists (select 1 from team_private.pr_reviews) or exists (select 1 from team_private.pr_member_evals))
+    if (exists (select 1 from team_private.pr_reviews) or exists (select 1 from team_private.pr_member_evals)
+        or exists (select 1 from team_private.pr_final_reviews))
        and not coalesce((payload->>'reset')::boolean, false) then
       raise exception 'pr:has_reviews';
     end if;
     -- Supabase blocks DELETE and UPDATE without WHERE on API requests (pg-safeupdate).
     delete from team_private.pr_rebuttals where true;
     delete from team_private.pr_member_evals where true;
+    delete from team_private.pr_final_teams where true;
     delete from team_private.pr_assignments where true;
     delete from team_private.pr_team_members where true;
     delete from team_private.pr_teams where team_no not in (select (t->>'team_no')::integer from jsonb_array_elements(payload->'teams') t);
@@ -346,7 +408,9 @@ begin
       rebuttal_deadline = (payload->>'rebuttal_deadline')::timestamptz,
       released = coalesce((payload->>'released')::boolean, false),
       member_open = coalesce((payload->>'member_open')::boolean, false),
-      member_deadline = (payload->>'member_deadline')::timestamptz
+      member_deadline = (payload->>'member_deadline')::timestamptz,
+      final_open = coalesce((payload->>'final_open')::boolean, false),
+      final_deadline = (payload->>'final_deadline')::timestamptz
       where id;
     return jsonb_build_object('ok', true);
 
@@ -354,6 +418,41 @@ begin
     -- Opens or closes one team for review, or every team when "all" is set.
     if (payload->>'open') is null then raise exception 'pr:invalid'; end if;
     update team_private.pr_teams set open = (payload->>'open')::boolean
+      where coalesce((payload->>'all')::boolean, false) or team_no::text = payload->>'team_no';
+    if not found then raise exception 'pr:invalid'; end if;
+    return jsonb_build_object('ok', true);
+
+  elsif action = 'finals' then
+    -- Replaces the list of finalists, in presentation order. Scores already given to a team
+    -- that leaves the list block this unless reset is set.
+    if jsonb_typeof(payload->'teams') is distinct from 'array'
+       or exists (select 1 from jsonb_array_elements(payload->'teams') e where jsonb_typeof(e) <> 'number')
+       or exists (select 1 from jsonb_array_elements_text(payload->'teams') e
+                  where not exists (select 1 from team_private.pr_teams t where t.team_no::text = e))
+       or (select count(*) from jsonb_array_elements_text(payload->'teams')) <> (select count(distinct e) from jsonb_array_elements_text(payload->'teams') e) then
+      raise exception 'pr:invalid';
+    end if;
+    if exists (select 1 from team_private.pr_final_reviews r
+               where r.team_no::text not in (select e from jsonb_array_elements_text(payload->'teams') e))
+       and not coalesce((payload->>'reset')::boolean, false) then
+      raise exception 'pr:has_reviews';
+    end if;
+    delete from team_private.pr_final_teams where team_no::text not in (select e from jsonb_array_elements_text(payload->'teams') e);
+    update team_private.pr_final_teams set seq = seq + 100000 where true;
+    insert into team_private.pr_final_teams (team_no, seq)
+      select e::integer, n::integer from jsonb_array_elements_text(payload->'teams') with ordinality x(e, n)
+      on conflict (team_no) do update set seq = excluded.seq;
+    if (payload->>'criteria') is not null then
+      if exists (select 1 from team_private.pr_final_reviews) and (payload->>'criteria')::integer <> coalesce(s.final_criteria, s.criteria + 1) then
+        raise exception 'pr:has_reviews';
+      end if;
+      update team_private.pr_settings set final_criteria = (payload->>'criteria')::integer where id;
+    end if;
+    return jsonb_build_object('teams', (select count(*) from team_private.pr_final_teams));
+
+  elsif action = 'final_team_open' then
+    if (payload->>'open') is null then raise exception 'pr:invalid'; end if;
+    update team_private.pr_final_teams set open = (payload->>'open')::boolean
       where coalesce((payload->>'all')::boolean, false) or team_no::text = payload->>'team_no';
     if not found then raise exception 'pr:invalid'; end if;
     return jsonb_build_object('ok', true);

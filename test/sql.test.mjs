@@ -102,6 +102,54 @@ test('teammates rate each other, and only the instructor reads what was given', 
   await settings({ open: false });
 });
 
+test('every student scores the finalists in order, but never their own team', async () => {
+  const n = course.criteria + 1, full = Array(n).fill(4);
+  const [a, b, c] = [...teams.keys()];
+  const member = await uid(teams.get(a).members[0]), outsider = await uid(teams.get(c).members[0]);
+  await assert.rejects(act(member, 'finals', { teams: [a] }), /pr:auth/);
+  await assert.rejects(act(prof, 'finals', { teams: [a, a] }), /pr:invalid/);
+  await assert.rejects(act(prof, 'finals', { teams: [9999] }), /pr:invalid/);
+  await act(prof, 'finals', { teams: [b, a], criteria: n });
+  assert.equal((await read(outsider)).finals, undefined, 'hidden until opened');
+  await assert.rejects(act(outsider, 'save_final', { team_no: a, scores: full }), /pr:auth/);
+  await settings({ open: false, final_open: true });
+  const seen = (await read(outsider)).finals;
+  assert.deepEqual(seen.teams.map((t) => [t.team_no, t.seq, t.own, t.scores]), [[b, 1, false, null], [a, 2, false, null]]);
+  assert.equal((await read(member)).finals.teams.find((t) => t.team_no === a).own, true);
+  await assert.rejects(act(member, 'save_final', { team_no: a, scores: full }), /pr:auth/);
+  await assert.rejects(act(outsider, 'save_final', { team_no: c, scores: full }), /pr:invalid/, 'not a finalist');
+  await assert.rejects(act(outsider, 'save_final', { team_no: a, scores: full.slice(1) }), /pr:scores/);
+  await assert.rejects(act(outsider, 'save_final', { team_no: a, scores: [...full.slice(1), 6] }), /pr:scores/);
+  await assert.rejects(act(outsider, 'save_final', { team_no: a, scores: [...full.slice(1), null] }), /pr:scores/);
+  await act(prof, 'final_team_open', { team_no: a, open: false });
+  await assert.rejects(act(outsider, 'save_final', { team_no: a, scores: full }), /pr:team_closed/);
+  await act(prof, 'final_team_open', { all: true, open: true });
+  await act(outsider, 'save_final', { team_no: a, scores: full });
+  await act(outsider, 'save_final', { team_no: a, scores: [...full.slice(1), 5] });
+  await act(member, 'save_final', { team_no: b, scores: full });
+  assert.deepEqual((await read(outsider)).finals.teams.find((t) => t.team_no === a).scores, [...full.slice(1), 5]);
+  // No student learns what another gave; the instructor reads every score with its reviewer.
+  const other = JSON.stringify((await read(member)).finals);
+  assert.ok(!other.includes(teams.get(c).members[0]));
+  assert.equal((await read(member)).finals.teams.find((t) => t.team_no === a).scores, null);
+  const admin = (await read(prof)).admin;
+  assert.deepEqual(admin.final_teams.map((t) => t.team_no), [b, a]);
+  assert.equal(admin.final_reviews.length, 2);
+  assert.equal((await read(prof)).finals, undefined);
+  // Reordering keeps the scores; dropping a scored team needs reset.
+  await act(prof, 'finals', { teams: [a, b] });
+  assert.deepEqual((await read(prof)).admin.final_teams.map((t) => [t.team_no, t.seq]), [[a, 1], [b, 2]]);
+  assert.equal((await read(prof)).admin.final_reviews.length, 2);
+  await assert.rejects(act(prof, 'finals', { teams: [a] }), /pr:has_reviews/);
+  await assert.rejects(act(prof, 'finals', { teams: [a, b], criteria: n + 1 }), /pr:has_reviews/);
+  await settings({ open: false, final_open: true, final_deadline: new Date(Date.now() - 1000).toISOString() });
+  await assert.rejects(act(outsider, 'save_final', { team_no: a, scores: full }), /pr:closed/);
+  assert.equal((await read(outsider)).finals.closed, true);
+  await act(prof, 'finals', { teams: [], reset: true });
+  assert.equal((await read(prof)).admin.final_reviews.length, 0);
+  await settings({ open: false });
+});
+
 test('assignments stay hidden until the instructor opens the review', async () => {
   const s = await uid('20260001');
   assert.equal((await read(s)).assignments.length, 0);
